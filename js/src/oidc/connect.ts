@@ -254,7 +254,8 @@ async function tokenResponse(response: Response, checkTokens: (tokens: Claims) =
   const json = parsed(text);
   if (isObject(json) && typeof json.access_token === 'string' && typeof json.token_type === 'string') {
     checkTokens(json);
-    return new Response(text, { status: 200, headers: { 'content-type': 'application/json' } });
+    // `null` is an absent field, as the crate reads an optional one, where oauth4webapi wants a value.
+    return Response.json(Object.fromEntries(Object.entries(json).filter(([, value]) => value !== null)));
   }
   const error = oauthError();
   throw error === undefined ? unreadable() : refused(error);

@@ -870,6 +870,42 @@
       }
     },
     {
+      "name": "null_refresh_token_is_absent",
+      "about": "null is an absent field, as everywhere in the crate.",
+      "token": {
+        "fields": {
+          "refresh_token": null
+        }
+      },
+      "expect": {
+        "ok": true
+      }
+    },
+    {
+      "name": "null_expiry_is_absent",
+      "about": "null is an absent field, as everywhere in the crate.",
+      "token": {
+        "fields": {
+          "expires_in": null
+        }
+      },
+      "expect": {
+        "ok": true
+      }
+    },
+    {
+      "name": "null_scope_is_absent",
+      "about": "null is an absent field, as everywhere in the crate.",
+      "token": {
+        "fields": {
+          "scope": null
+        }
+      },
+      "expect": {
+        "ok": true
+      }
+    },
+    {
       "name": "token_refused_with_an_oauth_error",
       "about": "E10: an OAuth error in the body is a refusal.",
       "token": {
