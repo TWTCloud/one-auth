@@ -1,0 +1,20 @@
+[package]
+name = "one-auth"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+description = "One authentication standard for web applications: OpenID Connect, trusted proxies and Cloudflare Access, chosen by configuration"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/TWTCloud/one-auth"
+readme = "README.md"
+keywords = ["oidc", "authentication", "oauth2", "openid-connect", "cloudflare-access"]
+categories = ["authentication", "web-programming"]
+include = ["src/**/*.rs", "docs/*.md", "README.md", "LICENSE-APACHE", "LICENSE-MIT"]
+
+[dependencies]
+ipnet = "2.9"
+serde = { version = "1.0.200", features = ["derive"] }
+subtle = "2.6"
+
+[dev-dependencies]
+serde_json = "1.0.120"
