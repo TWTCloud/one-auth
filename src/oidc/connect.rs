@@ -11,15 +11,10 @@ use oauth2::basic::{
 use oauth2::{
     AsyncHttpClient, AuthType, ExtraTokenFields, RequestTokenError, StandardErrorResponse, StandardRevocableToken,
 };
-use openidconnect::core::{
-    CoreAuthDisplay, CoreAuthPrompt, CoreClientAuthMethod, CoreErrorResponseType, CoreGenderClaim, CoreJsonWebKey,
-    CoreJweContentEncryptionAlgorithm, CoreJwsSigningAlgorithm, CoreProviderMetadata, CoreRevocableToken,
-    CoreRevocationErrorResponse, CoreTokenIntrospectionResponse, CoreTokenType,
-};
+use openidconnect::core::{CoreClient, CoreErrorResponseType, CoreGenderClaim, CoreJsonWebKeySet};
 use openidconnect::{
-    AccessToken, AdditionalClaims, AuthorizationCode, ClaimsVerificationError, EmptyExtraTokenFields, EndpointMaybeSet,
-    EndpointNotSet, EndpointSet, IdTokenFields, Nonce, OAuth2TokenResponse, PkceCodeVerifier, RedirectUrl,
-    StandardTokenResponse, SubjectIdentifier, UserInfoClaims, UserInfoError,
+    AccessToken, AdditionalClaims, AuthorizationCode, ClaimsVerificationError, EndpointSet, Nonce, OAuth2TokenResponse,
+    PkceCodeVerifier, RedirectUrl, StandardTokenResponse, SubjectIdentifier, UserInfoClaims, UserInfoError,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -39,44 +34,18 @@ pub(super) struct OtherClaims(pub(super) Map<String, Value>);
 
 impl AdditionalClaims for OtherClaims {}
 
-/// `CoreClient`, with [`OtherClaims`] kept in the ID token. Built from discovery: authorization
-/// endpoint set, token and userinfo endpoints as discovered.
-pub(super) type Client = openidconnect::Client<
-    OtherClaims,
-    CoreAuthDisplay,
-    CoreGenderClaim,
-    CoreJweContentEncryptionAlgorithm,
-    CoreJsonWebKey,
-    CoreAuthPrompt,
-    StandardErrorResponse<CoreErrorResponseType>,
-    StandardTokenResponse<
-        IdTokenFields<
-            OtherClaims,
-            EmptyExtraTokenFields,
-            CoreGenderClaim,
-            CoreJweContentEncryptionAlgorithm,
-            CoreJwsSigningAlgorithm,
-        >,
-        CoreTokenType,
-    >,
-    CoreTokenIntrospectionResponse,
-    CoreRevocableToken,
-    CoreRevocationErrorResponse,
-    EndpointSet,
-    EndpointNotSet,
-    EndpointNotSet,
-    EndpointNotSet,
-    EndpointMaybeSet,
-    EndpointMaybeSet,
->;
-
-/// Builds the authorization request.
-pub(super) fn client(provider: &Provider, metadata: CoreProviderMetadata, redirect_url: RedirectUrl) -> Client {
-    Client::from_provider_metadata(
-        metadata,
+/// The client that builds the authorization request.
+pub(super) fn client(
+    provider: &Provider,
+    discovered: &Discovered,
+    redirect_url: RedirectUrl,
+) -> CoreClient<EndpointSet> {
+    CoreClient::new(
         provider.client_id.clone(),
-        Some(provider.client_secret.clone()),
+        discovered.issuer.clone(),
+        CoreJsonWebKeySet::default(),
     )
+    .set_auth_uri(discovered.authorization_endpoint.clone())
     .set_redirect_uri(redirect_url)
 }
 
@@ -100,13 +69,14 @@ type TokenClient = oauth2::Client<
 >;
 
 /// `client_secret_basic`, or `client_secret_post` when the provider does not offer basic.
-fn auth_type(metadata: &CoreProviderMetadata) -> AuthType {
-    let offers = |method: &CoreClientAuthMethod| {
-        metadata
-            .token_endpoint_auth_methods_supported()
-            .is_none_or(|methods| methods.contains(method))
+fn auth_type(discovered: &Discovered) -> AuthType {
+    let offers = |method: &str| {
+        discovered
+            .token_auth_methods
+            .as_ref()
+            .is_none_or(|methods| methods.iter().any(|offered| offered == method))
     };
-    if !offers(&CoreClientAuthMethod::ClientSecretBasic) && offers(&CoreClientAuthMethod::ClientSecretPost) {
+    if !offers("client_secret_basic") && offers("client_secret_post") {
         AuthType::RequestBody
     } else {
         AuthType::BasicAuth
@@ -162,15 +132,11 @@ where
 {
     // Fetched before the code is spent: without keys, the ID token cannot be verified.
     discovered.keys.current(http).await?;
-    let token_url = discovered
-        .metadata
-        .token_endpoint()
-        .ok_or(Error::Unreadable { step: Step::Discovery })?;
     let tokens = TokenClient::new(provider.client_id.clone())
         .set_client_secret(provider.client_secret.clone())
-        .set_token_uri(token_url.clone())
+        .set_token_uri(discovered.token_endpoint.clone())
         .set_redirect_uri(exchange.redirect_url)
-        .set_auth_type(auth_type(&discovered.metadata))
+        .set_auth_type(auth_type(discovered))
         .exchange_code(AuthorizationCode::new(exchange.code))
         .set_pkce_verifier(exchange.verifier)
         .request_async(http)
@@ -225,17 +191,9 @@ where
     let needs_email = email.is_none() || email_verified.is_none();
     let needs_groups = groups_claim.is_some() && groups.is_none();
     if (needs_email || needs_groups)
-        && let Some(url) = discovered.metadata.userinfo_endpoint()
+        && let Some(url) = &discovered.userinfo_endpoint
     {
-        let userinfo = userinfo(
-            provider,
-            discovered,
-            http,
-            url.url(),
-            tokens.access_token(),
-            claims.subject(),
-        )
-        .await?;
+        let userinfo = userinfo(provider, discovered, http, url, tokens.access_token(), claims.subject()).await?;
         if needs_email && let Some(found) = userinfo.email() {
             email = Some(found.as_str().to_owned());
             // An explicit `false` in the ID token stands unless userinfo says otherwise.

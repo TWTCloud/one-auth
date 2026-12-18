@@ -740,6 +740,35 @@ fn insecure_endpoint_is_refused() {
 }
 
 #[test]
+fn discovery_reads_only_the_fields_it_uses() {
+    // Fields the crate does not use may be missing or invalid, and `null` is an absent field.
+    let mut document = discovery(ISSUER);
+    for unused in [
+        "response_types_supported",
+        "subject_types_supported",
+        "id_token_signing_alg_values_supported",
+    ] {
+        document.as_object_mut().unwrap().remove(unused);
+    }
+    document["op_tos_uri"] = json!("");
+    document["userinfo_endpoint"] = Value::Null;
+    document["token_endpoint_auth_methods_supported"] = Value::Null;
+    document["authorization_response_iss_parameter_supported"] = json!("true");
+    let flow = Flow::start(oidc(|_| {}), provider_with(&document), BeginOptions::default());
+    let login = flow.finish_signed(flow.claims().set_email(None)).unwrap();
+    assert_eq!(login.identity.email, None, "no userinfo endpoint to ask");
+    assert_eq!(flow.http.count(USERINFO), 0);
+    assert!(flow.http.last(TOKEN).headers.contains_key("authorization"));
+
+    // A field it uses must have the right type.
+    let mut document = discovery(ISSUER);
+    document["token_endpoint_auth_methods_supported"] = json!("client_secret_post");
+    let http = provider_with(&document);
+    let result = block_on(oidc(|_| {}).begin(&http, "keycloak", CALLBACK, BeginOptions::default()));
+    assert_eq!(result.err(), Some(Error::Unreadable { step: Step::Discovery }));
+}
+
+#[test]
 fn failed_discovery_is_retried_after_a_minute_only() {
     let oidc = oidc(|_| {});
     let http = MockHttp::new().reply(Method::GET, DISCOVERY, 503, "{}");

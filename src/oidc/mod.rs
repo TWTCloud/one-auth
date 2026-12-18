@@ -202,7 +202,7 @@ impl Oidc {
         let (authorization_url, state, nonce) = match &provider.protocol {
             Protocol::OpenIdConnect(discovery) => {
                 let discovered = discovery.get(http).await?;
-                let client = connect::client(provider, discovered.metadata.clone(), redirect_url.clone());
+                let client = connect::client(provider, &discovered, redirect_url.clone());
                 let mut request = client
                     .authorize_url(
                         CoreAuthenticationFlow::AuthorizationCode,

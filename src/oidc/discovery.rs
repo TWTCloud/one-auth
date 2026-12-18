@@ -5,10 +5,10 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use chrono::{DateTime, TimeDelta, Utc};
 use http::HeaderValue;
 use http::header::ACCEPT;
-use oauth2::AsyncHttpClient;
+use oauth2::{AsyncHttpClient, AuthUrl, TokenUrl};
 use openidconnect::IssuerUrl;
-use openidconnect::core::CoreProviderMetadata;
 use serde::Deserialize;
+use serde_json::{Map, Value};
 use url::Url;
 
 use crate::error::{Error, Step};
@@ -32,12 +32,17 @@ struct State {
     attempts: Attempts,
 }
 
+/// What the crate uses of a discovery document, checked, with the cache of the keys it names.
 #[derive(Clone)]
 pub(super) struct Discovered {
     /// The issuer as the provider writes it, which may differ from the configured one by a
     /// trailing slash.
     pub(super) issuer: IssuerUrl,
-    pub(super) metadata: CoreProviderMetadata,
+    pub(super) authorization_endpoint: AuthUrl,
+    pub(super) token_endpoint: TokenUrl,
+    pub(super) userinfo_endpoint: Option<Url>,
+    /// `token_endpoint_auth_methods_supported`, when the document has it.
+    pub(super) token_auth_methods: Option<Vec<String>>,
     /// The provider announces that it names itself in the callback (RFC 9207).
     pub(super) requires_issuer: bool,
     pub(super) keys: Arc<KeyCache>,
@@ -104,40 +109,55 @@ impl Discovery {
     where
         C: for<'c> AsyncHttpClient<'c>,
     {
-        let unreadable = Error::Unreadable { step: Step::Discovery };
+        let unreadable = || Error::Unreadable { step: Step::Discovery };
         let url = self
             .issuer
             .join(".well-known/openid-configuration")
-            .map_err(|_| unreadable.clone())?;
+            .map_err(|_| unreadable())?;
         let accept = [(ACCEPT, HeaderValue::from_static("application/json"))];
         let body = fetch::get(http, Step::Discovery, url.as_str(), &accept).await?;
-        let metadata: CoreProviderMetadata = serde_json::from_slice(&body).map_err(|_| unreadable.clone())?;
-        let announced: IssuerParameter = serde_json::from_slice(&body).map_err(|_| unreadable.clone())?;
-        let issuer = metadata.issuer().clone();
-        if !same_issuer(issuer.as_str(), self.issuer.as_str()) {
+        // Only the fields the crate uses are read, as the Node package reads them: a provider may
+        // leave out, or get wrong, a field that only other clients need.
+        let document: Map<String, Value> = serde_json::from_slice(&body).map_err(|_| unreadable())?;
+        // `null` is absent, as for every optional field.
+        let field = |name: &str| document.get(name).filter(|value| !value.is_null());
+        let issuer = field("issuer").and_then(Value::as_str).ok_or_else(unreadable)?;
+        if !same_issuer(issuer, self.issuer.as_str()) {
             return Err(Error::IssuerMismatch);
         }
-        let token_endpoint = metadata.token_endpoint().ok_or(unreadable)?;
-        let insecure = [
-            metadata.authorization_endpoint().url(),
-            token_endpoint.url(),
-            metadata.jwks_uri().url(),
-        ]
-        .into_iter()
-        .chain(metadata.userinfo_endpoint().map(|endpoint| endpoint.url()))
-        .any(|endpoint| !fetch::is_acceptable(endpoint, self.loopback));
+        let endpoint = |name: &str| {
+            field(name)
+                .and_then(Value::as_str)
+                .and_then(|text| Url::parse(text).ok())
+                .ok_or_else(unreadable)
+        };
+        let authorization_endpoint = endpoint("authorization_endpoint")?;
+        let token_endpoint = endpoint("token_endpoint")?;
+        let keys_url = endpoint("jwks_uri")?;
+        let userinfo_endpoint = field("userinfo_endpoint")
+            .map(|_| endpoint("userinfo_endpoint"))
+            .transpose()?;
+        let token_auth_methods = field("token_endpoint_auth_methods_supported")
+            .map(|methods| Vec::<String>::deserialize(methods).map_err(|_| unreadable()))
+            .transpose()?;
+        let insecure = [&authorization_endpoint, &token_endpoint, &keys_url]
+            .into_iter()
+            .chain(&userinfo_endpoint)
+            .any(|endpoint| !fetch::is_acceptable(endpoint, self.loopback));
         if insecure {
             return Err(Error::InsecureUrl { step: Step::Discovery });
         }
-        let keys_url = metadata.jwks_uri().url().as_str().to_owned();
         let keys = match previous {
-            Some(previous) if previous.keys.url() == keys_url => Arc::clone(&previous.keys),
-            _ => Arc::new(KeyCache::new(keys_url)),
+            Some(previous) if previous.keys.url() == keys_url.as_str() => Arc::clone(&previous.keys),
+            _ => Arc::new(KeyCache::new(keys_url.as_str().to_owned())),
         };
         Ok(Discovered {
-            issuer,
-            metadata,
-            requires_issuer: announced.authorization_response_iss_parameter_supported,
+            issuer: IssuerUrl::new(issuer.to_owned()).map_err(|_| unreadable())?,
+            authorization_endpoint: AuthUrl::from_url(authorization_endpoint),
+            token_endpoint: TokenUrl::from_url(token_endpoint),
+            userinfo_endpoint,
+            token_auth_methods,
+            requires_issuer: field("authorization_response_iss_parameter_supported") == Some(&Value::Bool(true)),
             keys,
             at: Utc::now(),
         })
@@ -158,13 +178,6 @@ impl Discovery {
         }
         state.attempts.backdate(by);
     }
-}
-
-/// The RFC 9207 metadata, which openidconnect does not read.
-#[derive(Deserialize)]
-struct IssuerParameter {
-    #[serde(default)]
-    authorization_response_iss_parameter_supported: bool,
 }
 
 /// Equal, or equal but for one trailing slash: Authentik's issuers end with `/`, and people copy
