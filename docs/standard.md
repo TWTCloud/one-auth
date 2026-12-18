@@ -164,8 +164,8 @@ GitHub only offers OAuth2: `{issuer}/login/oauth/authorize` and `{issuer}/login/
 - `trusted_networks` lists the proxies allowed to assert an identity, as CIDR networks or single addresses. A `/0` network is refused.
 - The peer is the TCP peer address of the request, never `X-Forwarded-For`. An IPv4-mapped IPv6 address, such as `::ffff:192.0.2.7`, is compared as IPv4.
 - From any other peer, identity headers are ignored. The proxy must remove them from client requests and set them itself, and the application must not be reachable without going through the proxy.
-- From a trusted peer, `user_header` gives the subject. It is refused if it appears more than once, or if its value is empty, longer than 256 bytes, starts or ends with a space, or contains a control character or a comma. When it is absent, there is no identity.
-- `email_header` is optional and follows the same rules. Its email is verified only with `assume_email_verified`.
+- From a trusted peer, `user_header` gives the subject. When it is absent or empty, there is no identity. It is refused if it appears more than once, or if its value is longer than 256 bytes, starts or ends with a space, or contains a control character or a comma.
+- `email_header` is optional and follows the same rules; an empty value means no email. The email is lowercased, and verified only with `assume_email_verified`.
 
 ### Cloudflare Access
 
