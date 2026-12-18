@@ -46,15 +46,27 @@ pub struct Proxy {
 impl Proxy {
     /// Checks the settings and builds the mode. No network access.
     pub fn new(settings: &ProxySettings) -> Result<Self, Error> {
-        if settings
-            .trusted_networks
-            .iter()
-            .any(|network| network.prefix_len() == 0)
-        {
-            return Err(Error::settings(
-                "auth.proxy.trusted_networks",
-                "must not contain a /0 network, which would trust every address",
-            ));
+        const NETWORKS: &str = "auth.proxy.trusted_networks";
+        for network in &settings.trusted_networks {
+            if network.prefix_len() == 0 {
+                return Err(Error::settings(
+                    NETWORKS,
+                    "must not contain a /0 network, which would trust every address",
+                ));
+            }
+            // 192.0.2.7/24 trusts the whole /24: more likely a typo for /32 than a wish.
+            if network.addr() != network.network() {
+                return Err(Error::settings(
+                    NETWORKS,
+                    "must not set host bits, as in 192.0.2.7/24: write the network or a single address",
+                ));
+            }
+            // Peers are compared in IPv4 form, which an IPv4-mapped network never matches.
+            if let IpNet::V6(network) = network
+                && network.addr().to_ipv4_mapped().is_some()
+            {
+                return Err(Error::settings(NETWORKS, "must write IPv4 networks in IPv4 form"));
+            }
         }
         let user_header = header_name(settings.user_header.as_deref(), "auth.proxy.user_header")?;
         let email_header = header_name(settings.email_header.as_deref(), "auth.proxy.email_header")?;
@@ -316,6 +328,15 @@ mod tests {
             problem(settings(&["::/0"], Some("Remote-User"), None)),
             "auth.proxy.trusted_networks"
         );
+        assert_eq!(
+            problem(settings(&["192.0.2.7/24"], Some("Remote-User"), None)),
+            "auth.proxy.trusted_networks"
+        );
+        assert_eq!(
+            problem(settings(&["::ffff:192.0.2.7"], Some("Remote-User"), None)),
+            "auth.proxy.trusted_networks"
+        );
+        assert!(Proxy::new(&settings(&["192.0.2.0/24", "2001:db8::/32"], Some("Remote-User"), None)).is_ok());
         assert_eq!(problem(settings(&["192.0.2.7"], None, None)), "auth.proxy.user_header");
         assert_eq!(
             problem(settings(&[], Some("Remote-User"), None)),

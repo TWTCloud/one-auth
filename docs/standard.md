@@ -90,7 +90,7 @@ Rules:
 - An empty variable is the same as an unset one, so that a `.env` file can list every variable.
 - Lists are comma-separated. Spaces around items are ignored; empty items are refused.
 - Booleans are `true` or `false`.
-- A provider needs exactly one of `client_secret` and `client_secret_file`. The file holds the secret alone; a trailing newline is ignored.
+- A provider needs exactly one of `client_secret` and `client_secret_file`. The file holds the secret alone; surrounding whitespace, such as a trailing newline, is ignored.
 - Unknown keys in a settings file are refused.
 - A mode is on as soon as it is configured: OIDC with at least one provider, proxy with `trusted_networks` or `cloudflare_access`. Local accounts are on unless `auth.local.enabled` is `false`. There is no `AUTH_MODE`.
 - The callback URL is not a setting: the application builds it from its public origin and its route.
@@ -105,7 +105,7 @@ Rules:
 | Proxy, trusted header | `proxy` | Value of `user_header` |
 | Proxy, Cloudflare Access | Team domain, such as `https://example.cloudflareaccess.com` | `sub` |
 
-- An account is linked to the pair (issuer, subject), never to an email alone. Changing provider, or the issuer URL, changes the pair: people then link their account again.
+- An account is linked to the pair (issuer, subject), never to an email alone. Changing provider, or the issuer URL, changes the pair: people then link their account again. The trusted header is the exception: its issuer is always `proxy`, so after a change of proxy, or of the directory behind it, the same user names attach to the same accounts. Check that they still designate the same people, or unlink the identities first.
 - The email is trimmed and lowercased. It may be absent.
 - The email is verified only when the provider says so (`email_verified: true`, also accepted as the string `"true"`), or when the provider says nothing and `assume_email_verified` is `true`. An explicit `false` stays false.
 - A verified email is good enough to accept an invitation sent to that address. It is never enough to link an existing account automatically: with a provider that does not check addresses, anyone could take an account.
@@ -116,7 +116,7 @@ Rules:
 
 1. The application asks to sign in with a provider name and its callback URL. It may ask for reauthentication, and give a value to carry through the round trip, such as an invitation token or a page to return to.
 2. Discovery reads `{issuer}/.well-known/openid-configuration`. The document's `issuer` must equal the configured issuer. A difference of one trailing slash is tolerated, since Authentik's issuers end with `/`, and the document's value is then used. Discovery is cached for 24 hours; while the provider fails, the last good document keeps serving.
-3. The issuer and every endpoint (authorization, token, userinfo, keys) must be HTTPS. Plain HTTP is accepted only for a loopback issuer (`localhost`, `127.0.0.1`, `[::1]`) whose endpoints are loopback too, for tests.
+3. The issuer and every endpoint (authorization, token, userinfo, keys) must be HTTPS. Plain HTTP is accepted only for a loopback issuer (`localhost`, `127.0.0.0/8`, `[::1]`) whose endpoints are loopback too, for tests.
 4. The authorization request carries `response_type=code`, `client_id`, `redirect_uri`, `scope` (`openid` plus the configured scopes), `state`, `nonce`, and `code_challenge` with `code_challenge_method=S256`. Reauthentication adds `prompt=login` and `max_age=60`.
 5. The application keeps the pending login (see below) and redirects the browser.
 
@@ -161,7 +161,7 @@ GitHub only offers OAuth2: `{issuer}/login/oauth/authorize` and `{issuer}/login/
 
 ### Trusted header
 
-- `trusted_networks` lists the proxies allowed to assert an identity, as CIDR networks or single addresses. A `/0` network is refused.
+- `trusted_networks` lists the proxies allowed to assert an identity, as CIDR networks or single addresses. Refused: a `/0` network, a network with host bits set (`192.0.2.7/24`, probably meant as `/32`), and an IPv4 network written in IPv6 form (`::ffff:192.0.2.0/120`).
 - The peer is the TCP peer address of the request, never `X-Forwarded-For`. An IPv4-mapped IPv6 address, such as `::ffff:192.0.2.7`, is compared as IPv4.
 - From any other peer, identity headers are ignored. The proxy must remove them from client requests and set them itself, and the application must not be reachable without going through the proxy.
 - From a trusted peer, `user_header` gives the subject. When it is absent or empty, there is no identity. It is refused if it appears more than once, or if its value is longer than 256 bytes, starts or ends with a space, or contains a control character or a comma.
@@ -171,8 +171,8 @@ GitHub only offers OAuth2: `{issuer}/login/oauth/authorize` and `{issuer}/login/
 
 - The `Cf-Access-Jwt-Assertion` header carries a JWT signed by Cloudflare. It must appear once.
 - The keys come from `{team_domain}/cdn-cgi/access/certs`. They are fetched again once a day, and on an unknown key ID; while that fails, the last good keys keep serving.
-- The token is checked: signature, `iss` equal to the team domain, `aud` containing the application's AUD tag, and `exp`. A token without `sub`, such as a service token, is refused.
-- The email comes from the `email` claim. Access sends no `email_verified`, so the email is verified only with `assume_email_verified`.
+- The token is checked: signature, `iss` equal to the team domain, `aud` holding the application's AUD tag and no other audience, and `exp`. A token without `sub`, such as a service token, is refused.
+- The email comes from the `email` claim. Access sends no `email_verified`: the email is verified when the token says so, and otherwise only with `assume_email_verified`.
 - When the header is absent, there is no identity. When it is present but invalid, the request is refused, with no fallback to another mode.
 - The peer address does not matter: the signature proves the token.
 
