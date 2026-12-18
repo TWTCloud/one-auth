@@ -85,7 +85,7 @@ if let Some(identity) = proxy.authenticate(&http, peer, &headers).await? {
 }
 ```
 
-**HTTP client.** Requests to providers go through a client the application provides, as `oauth2`'s `AsyncHttpClient` (re-exported). It must not follow redirections. With `oauth2 = { version = "5", features = ["reqwest"] }`, a `reqwest::Client` (0.12) built with `.redirect(reqwest::redirect::Policy::none())` is one; any other client fits in a closure `Fn(HttpRequest) -> impl Future<Output = Result<HttpResponse, E>>`.
+**HTTP client.** Requests to providers go through a client the application provides, as `oauth2`'s `AsyncHttpClient` (re-exported). It must not follow redirections, and must give up on a request after 10 seconds: the library has no timer of its own (it brings no runtime and also builds for `wasm32-unknown-unknown`), so a provider that never answers would otherwise hold the sign-in for as long as the client waits. With `oauth2 = { version = "5", features = ["reqwest"] }`, a `reqwest::Client` (0.12) built with `.redirect(reqwest::redirect::Policy::none())` and `.timeout(Duration::from_secs(10))` is one; any other client fits in a closure `Fn(HttpRequest) -> impl Future<Output = Result<HttpResponse, E>>`.
 
 **Errors** never contain a secret, a token, an authorization code or an email address, and the library logs nothing: an `Error` can be logged as it is.
 

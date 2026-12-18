@@ -8,7 +8,10 @@
 //! The library brings no web framework and no async runtime. Requests to providers go through an
 //! HTTP client that the application provides by implementing [`AsyncHttpClient`] (implemented by
 //! `oauth2` for `reqwest::Client` with its `reqwest` feature). That client must not follow
-//! redirections.
+//! redirections, and must give up on a request after 10 seconds, as with reqwest's
+//! `.timeout(Duration::from_secs(10))`: the library has no timer of its own, since it brings no
+//! runtime and also builds for `wasm32-unknown-unknown`, so a provider that never answers would
+//! otherwise hold the sign-in, or the request, for as long as the client waits.
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]

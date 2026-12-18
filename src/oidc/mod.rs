@@ -186,6 +186,9 @@ impl Oidc {
     }
 
     /// Starts a sign-in with `provider`, whose callback is `redirect_url`.
+    ///
+    /// `http` sends the requests to the provider, here and in [`Oidc::finish`]. It must not follow
+    /// redirections, and must give up after 10 seconds (see the [crate documentation](crate)).
     pub async fn begin<C>(
         &self,
         http: &C,
