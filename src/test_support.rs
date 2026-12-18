@@ -20,7 +20,8 @@ use openidconnect::{
 
 pub(crate) use pollster::block_on;
 
-fn generate_key(kid: &str) -> CoreRsaPrivateSigningKey {
+/// A new RSA 2048 key, with `kid` as its key ID.
+pub(crate) fn generate_key(kid: &str) -> CoreRsaPrivateSigningKey {
     use rsa::pkcs1::{EncodeRsaPrivateKey, LineEnding};
     let key = rsa::RsaPrivateKey::new(&mut rand::thread_rng(), 2048).expect("RSA key");
     let pem = key.to_pkcs1_pem(LineEnding::LF).expect("PEM");
@@ -91,7 +92,7 @@ pub(crate) fn unsigned<AC: AdditionalClaims>(claims: IdTokenClaims<AC, CoreGende
 
 struct Reply {
     status: u16,
-    content_type: &'static str,
+    content_type: String,
     body: String,
 }
 
@@ -129,7 +130,7 @@ impl MockHttp {
     }
 
     /// Adds a reply to a mock already in use.
-    pub(crate) fn push(&self, method: Method, url: &str, status: u16, content_type: &'static str, body: &str) {
+    pub(crate) fn push(&self, method: Method, url: &str, status: u16, content_type: &str, body: &str) {
         self.replies
             .lock()
             .unwrap()
@@ -137,7 +138,7 @@ impl MockHttp {
             .or_default()
             .push_back(Reply {
                 status,
-                content_type,
+                content_type: content_type.into(),
                 body: body.into(),
             });
     }
@@ -174,7 +175,7 @@ impl MockHttp {
         let reply = reply.as_ref().or(queue.front()).expect("a reply");
         Ok(Response::builder()
             .status(reply.status)
-            .header(CONTENT_TYPE, reply.content_type)
+            .header(CONTENT_TYPE, &reply.content_type)
             .body(reply.body.clone().into_bytes())
             .expect("response"))
     }

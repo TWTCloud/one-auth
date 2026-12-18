@@ -34,6 +34,11 @@ subtle = "2.6"
 url = "2.5"
 
 [dev-dependencies]
+# The shared sign-in scenarios sign tokens with every allowed key type, with the versions
+# openidconnect itself uses.
+ed25519-dalek = "3"
+p256 = "0.14"
+p384 = "0.14"
 pollster = "0.4"
 rand = "0.8"
 rsa = "0.9"

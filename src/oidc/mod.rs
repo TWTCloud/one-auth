@@ -27,6 +27,8 @@ mod connect;
 mod discovery;
 mod github;
 #[cfg(test)]
+mod parity;
+#[cfg(test)]
 mod tests;
 
 use std::fmt;

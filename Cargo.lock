@@ -1135,10 +1135,13 @@ version = "0.3.0"
 dependencies = [
  "base64 0.22.1",
  "chrono",
+ "ed25519-dalek",
  "http",
  "ipnet",
  "oauth2",
  "openidconnect",
+ "p256",
+ "p384",
  "pollster",
  "rand",
  "rsa",

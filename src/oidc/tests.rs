@@ -12,16 +12,16 @@ use crate::Step;
 use crate::settings::Secret;
 use crate::test_support::{MockHttp, block_on, claims, forged_key, jwks_json, sign, signing_key, unsigned};
 
-const ISSUER: &str = "https://sso.example.test/realms/main";
-const DISCOVERY: &str = "https://sso.example.test/realms/main/.well-known/openid-configuration";
+pub(super) const ISSUER: &str = "https://sso.example.test/realms/main";
+pub(super) const DISCOVERY: &str = "https://sso.example.test/realms/main/.well-known/openid-configuration";
 const AUTHORIZE: &str = "https://sso.example.test/realms/main/auth";
-const TOKEN: &str = "https://sso.example.test/realms/main/token";
-const USERINFO: &str = "https://sso.example.test/realms/main/userinfo";
-const KEYS: &str = "https://sso.example.test/realms/main/certs";
-const CALLBACK: &str = "https://app.example.test/login/oidc/keycloak/callback";
-const CLIENT_ID: &str = "app";
+pub(super) const TOKEN: &str = "https://sso.example.test/realms/main/token";
+pub(super) const USERINFO: &str = "https://sso.example.test/realms/main/userinfo";
+pub(super) const KEYS: &str = "https://sso.example.test/realms/main/certs";
+pub(super) const CALLBACK: &str = "https://app.example.test/login/oidc/keycloak/callback";
+pub(super) const CLIENT_ID: &str = "app";
 const SECRET: &str = "client-s3cret";
-const SUBJECT: &str = "248289761001";
+pub(super) const SUBJECT: &str = "248289761001";
 const GROUPS: [&str; 2] = ["/Admins/PXE", "operators"];
 
 /// ID token claims with more than openidconnect reads, such as groups.
@@ -34,7 +34,7 @@ fn adding(claims: CoreIdTokenClaims, more: Value) -> Claims {
     serde_json::from_value(all).unwrap()
 }
 
-fn discovery(issuer: &str) -> Value {
+pub(super) fn discovery(issuer: &str) -> Value {
     json!({
         "issuer": issuer,
         "authorization_endpoint": AUTHORIZE,
@@ -62,7 +62,7 @@ fn settings() -> ProviderSettings {
     }
 }
 
-fn oidc(edit: impl FnOnce(&mut ProviderSettings)) -> Oidc {
+pub(super) fn oidc(edit: impl FnOnce(&mut ProviderSettings)) -> Oidc {
     let mut provider = settings();
     edit(&mut provider);
     Oidc::new(&OidcSettings {
