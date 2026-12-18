@@ -207,4 +207,4 @@ SAML, LDAP and Kerberos; acting as an identity provider; validating access token
 
 ## Applications in other languages
 
-They follow this document: the same settings names and the same checks. An application that relies on an OpenID Connect library, such as Authlib in Python, configures it to match each rule above, and adds the rules it does not cover.
+They follow this document: the same settings names and the same checks. An application that relies on an OpenID Connect library, such as Authlib in Python, configures it to match each rule above, and adds the rules it does not cover. Node back-ends use the npm package in [`js/`](../js/README.md), which implements this document and runs the same tests as the Rust library.

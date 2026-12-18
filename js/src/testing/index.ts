@@ -10,3 +10,4 @@ export {
   unsigned,
   type SigningKey,
 } from './keys.ts';
+export { MockProvider, type MockPerson } from './provider.ts';

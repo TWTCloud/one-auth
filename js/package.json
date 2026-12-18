@@ -31,7 +31,9 @@
     }
   },
   "files": [
-    "dist"
+    "dist",
+    "LICENSE-APACHE",
+    "LICENSE-MIT"
   ],
   "scripts": {
     "test": "node --test \"src/**/*.test.ts\"",

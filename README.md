@@ -93,6 +93,10 @@ if let Some(identity) = proxy.authenticate(&http, peer, &headers).await? {
 
 `cargo test` runs the unit tests, against a mock provider that signs tokens with a test key: forged, unsigned, expired, foreign or replayed tokens and callbacks are refused. CI also signs in against a real Keycloak (`e2e/`), and checks formatting, lints, the minimum supported Rust version, the `wasm32-unknown-unknown` build and the dependencies (`cargo deny`).
 
+## Node back-ends
+
+The same standard, with the same settings and the same tests, for TypeScript and JavaScript back-ends on Node 24 or later: the npm package in [`js/`](js/README.md), which works with any framework, such as Fastify or Hono.
+
 ## Minimum supported Rust version
 
 Rust 1.95. It is raised only in a minor version, and never above the oldest toolchain of an application that uses the library.
