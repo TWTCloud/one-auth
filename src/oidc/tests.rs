@@ -535,6 +535,21 @@ fn groups_come_from_the_id_token_as_sent() {
 }
 
 #[test]
+fn groups_are_passed_on_untouched() {
+    // Neither deduplicated, sorted, lowercased nor trimmed: the application decides what matches.
+    let sent = ["/equipe/pxe", "/Equipe/pxe", "/equipe/pxe", " ops "];
+    let flow = Flow::with_groups();
+    let login = flow
+        .finish_signed(adding(flow.claims(), json!({ "groups": sent })))
+        .unwrap();
+    assert_eq!(login.groups, sent);
+
+    let flow = Flow::with_groups();
+    flow.userinfo_reply(json!({"sub": SUBJECT, "groups": sent}));
+    assert_eq!(flow.finish_signed(flow.claims()).unwrap().groups, sent);
+}
+
+#[test]
 fn groups_come_from_userinfo_when_the_id_token_has_none() {
     let flow = Flow::with_groups();
     flow.userinfo_reply(json!({"sub": SUBJECT, "email": "other@example.test", "groups": ["operators"]}));
@@ -571,6 +586,7 @@ fn groups_claim_is_a_setting() {
 
 #[test]
 fn no_groups_claim_means_no_groups() {
+    // Set, but absent from the ID token and from userinfo: no groups, and no error.
     let flow = Flow::with_groups();
     flow.userinfo_reply(json!({"sub": SUBJECT}));
     assert!(flow.finish_signed(flow.claims()).unwrap().groups.is_empty());

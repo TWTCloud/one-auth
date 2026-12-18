@@ -147,9 +147,11 @@ pub struct Login {
     /// The value given in [`BeginOptions::data`].
     pub data: Option<String>,
     /// The person's groups, exactly as the provider sent them in the claim named by
-    /// `groups_claim`: names or paths, in its order. Empty when `groups_claim` is not set, when
-    /// the provider sends none, and for GitHub. Granting rights from them is the application's
-    /// job.
+    /// `groups_claim`: names or paths, in its order, with case, spaces and duplicates kept.
+    ///
+    /// Empty, and never an error, when `groups_claim` is not set, when neither the ID token nor
+    /// userinfo has the claim or the provider has no userinfo endpoint, and for GitHub. Granting
+    /// rights from them is the application's job.
     pub groups: Vec<String>,
 }
 
