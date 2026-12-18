@@ -1,0 +1,175 @@
+import { createLocalJWKSet, decodeProtectedHeader, errors, jwtVerify, type JSONWebKeySet, type JWTPayload } from 'jose';
+
+import { OneAuthError } from './error.ts';
+import { getJson, type Fetch } from './fetch.ts';
+import { Attempts } from './retry.ts';
+
+const MAX_AGE_MS = 24 * 60 * 60 * 1000;
+
+/** Tolerance on the times of a token, in seconds. */
+export const CLOCK_SKEW_S = 60;
+
+export const ALLOWED_ALGORITHMS: readonly string[] = [
+  'RS256',
+  'RS384',
+  'RS512',
+  'PS256',
+  'PS384',
+  'PS512',
+  'ES256',
+  'ES384',
+  'EdDSA',
+];
+
+/**
+ * The signing keys of a provider. They are fetched again once a day, and on demand for an
+ * unknown key ID, at most once a minute; while that fails, the last good keys keep serving.
+ * Concurrent callers share a fetch in flight.
+ */
+export class KeyCache {
+  readonly url: string;
+  readonly #fetch: Fetch;
+  readonly #attempts = new Attempts();
+  #fetched: { keys: JSONWebKeySet; at: number } | undefined;
+  #inFlight: Promise<JSONWebKeySet> | undefined;
+
+  constructor(url: string, fetch: Fetch) {
+    this.url = url;
+    this.#fetch = fetch;
+  }
+
+  async current(): Promise<JSONWebKeySet> {
+    const now = Date.now();
+    const fetched = this.#fetched;
+    if (fetched !== undefined) {
+      if (now - fetched.at < MAX_AGE_MS || this.#inFlight !== undefined || !this.#attempts.startRefresh(now)) {
+        return fetched.keys;
+      }
+      return this.#load(now).catch(() => fetched.keys);
+    }
+    if (this.#inFlight !== undefined) {
+      return this.#inFlight;
+    }
+    this.#attempts.startFirst(now, 'keys');
+    return this.#load(now);
+  }
+
+  /** Fetches the keys again, unless that happened less than a minute ago. */
+  async refresh(): Promise<JSONWebKeySet | undefined> {
+    if (this.#inFlight !== undefined) {
+      return this.#inFlight;
+    }
+    const now = Date.now();
+    if (!this.#attempts.startRefresh(now)) {
+      return undefined;
+    }
+    return this.#load(now);
+  }
+
+  /** Pretends the keys were fetched, and every attempt made, `ms` earlier. For tests. */
+  backdate(ms: number): void {
+    if (this.#fetched !== undefined) this.#fetched.at -= ms;
+    this.#attempts.backdate(ms);
+  }
+
+  #load(now: number): Promise<JSONWebKeySet> {
+    this.#inFlight = this.#fetchKeys(now).finally(() => {
+      this.#inFlight = undefined;
+    });
+    return this.#inFlight;
+  }
+
+  async #fetchKeys(now: number): Promise<JSONWebKeySet> {
+    try {
+      const body = await getJson(this.#fetch, 'keys', this.url, { accept: 'application/json' });
+      if (!isKeySet(body)) {
+        throw new OneAuthError('unreadable', { step: 'keys' });
+      }
+      this.#fetched = { keys: body, at: now };
+      return body;
+    } catch (error) {
+      this.#attempts.failed(now);
+      throw error;
+    }
+  }
+}
+
+export interface Expected {
+  issuer: string;
+  /** The one audience the token must name. */
+  audience: string;
+  nonce?: string;
+}
+
+/**
+ * Verifies the signature, issuer, audience, expiry and, when given, nonce of a token shaped like
+ * an ID token, fetching the keys again once when it names an unknown key. A refused token
+ * throws `refusal` with the reason.
+ */
+export async function verifyJwt(
+  token: string,
+  keys: KeyCache,
+  expected: Expected,
+  refusal: 'invalid_id_token' | 'invalid_access_token',
+): Promise<JWTPayload> {
+  const invalid = (reason: string) => new OneAuthError(refusal, { reason });
+  let algorithm: unknown;
+  try {
+    algorithm = decodeProtectedHeader(token).alg;
+  } catch {
+    throw invalid('malformed');
+  }
+  if (algorithm === 'none') {
+    throw invalid('unsigned');
+  }
+  const verify = (keySet: JSONWebKeySet) =>
+    jwtVerify(token, createLocalJWKSet(keySet), {
+      algorithms: [...ALLOWED_ALGORITHMS],
+      issuer: expected.issuer,
+      clockTolerance: CLOCK_SKEW_S,
+    });
+  let payload: JWTPayload;
+  try {
+    payload = (await verify(await keys.current())).payload;
+  } catch (error) {
+    if (error instanceof OneAuthError) throw error;
+    if (!(error instanceof errors.JWKSNoMatchingKey)) throw invalid(reason(error));
+    const refreshed = await keys.refresh();
+    if (refreshed === undefined) throw invalid(reason(error));
+    try {
+      payload = (await verify(refreshed)).payload;
+    } catch (retried) {
+      throw invalid(reason(retried));
+    }
+  }
+  const audience = payload.aud;
+  if (!(audience === expected.audience || (Array.isArray(audience) && audience.length === 1 && audience[0] === expected.audience))) {
+    throw invalid('issued for another audience');
+  }
+  if (expected.nonce !== undefined && payload.nonce !== expected.nonce) {
+    throw invalid('the nonce does not match');
+  }
+  return payload;
+}
+
+function reason(error: unknown): string {
+  if (error instanceof errors.JWTExpired) return 'expired';
+  if (error instanceof errors.JWTClaimValidationFailed) {
+    if (error.claim === 'iss') return 'issued by another issuer';
+    if (error.claim === 'aud') return 'issued for another audience';
+    return 'malformed';
+  }
+  if (error instanceof errors.JWKSNoMatchingKey) return 'signed with an unknown key';
+  if (error instanceof errors.JOSEAlgNotAllowed || error instanceof errors.JOSENotSupported) return 'signed with a refused algorithm';
+  if (error instanceof errors.JWSSignatureVerificationFailed) return 'bad signature';
+  return 'malformed';
+}
+
+function isKeySet(value: unknown): value is JSONWebKeySet {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    Array.isArray((value as { keys?: unknown }).keys) &&
+    (value as { keys: unknown[] }).keys.every((key) => typeof key === 'object' && key !== null)
+  );
+}
