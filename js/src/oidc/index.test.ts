@@ -834,12 +834,15 @@ test('userinfo_of_another_content_type_is_refused', async () => {
   );
 });
 
-test('null_is_absent_in_tokens_and_discovery', { todo: 'E4: openid-client refuses a null auth_time; awaiting the ruling' }, async () => {
+test('null_is_absent_in_tokens_and_discovery', async () => {
   const document = { ...discovery(ISSUER), userinfo_endpoint: null, token_endpoint_auth_methods_supported: null };
   const flow = await Flow.start(await providerWith(document));
-  const login = await flow.finishSigned({ ...flow.claims(), azp: null, auth_time: null });
+  const login = await flow.finishSigned({ ...flow.claims(), azp: null });
   assert.equal(login.identity.email, 'jane.doe@example.test');
   assert.equal(login.authTime, undefined);
+
+  const refused = await Flow.create();
+  assert.equal(await idTokenRefusal(refused.finishSigned({ ...refused.claims(), auth_time: null })), 'malformed');
 });
 
 test('callback_url_is_sent_as_parsed', async () => {

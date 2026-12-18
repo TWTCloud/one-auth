@@ -306,7 +306,9 @@ function isValidName(name: string): boolean {
 
 function checkedRedirectUrl(redirectUrl: string): URL {
   const url = typeof redirectUrl === 'string' ? URL.parse(redirectUrl) : null;
-  if (url === null || !isAcceptable(url, true) || url.hash !== '' || redirectUrl.includes('#')) {
+  // openid-client sends the callback URL without its query at the code exchange, so a query
+  // would not match the redirect URL sent at the start of the sign-in.
+  if (url === null || !isAcceptable(url, true) || url.hash !== '' || redirectUrl.includes('#') || redirectUrl.includes('?')) {
     throw new OneAuthError('invalid_redirect_url');
   }
   return url;

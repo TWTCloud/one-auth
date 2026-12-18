@@ -165,7 +165,7 @@ async function configure(provider: Provider, endpoints: Endpoints, checkTokens: 
     issuer: endpoints.issuer,
     token_endpoint: endpoints.tokenUrl,
     id_token_signing_alg_values_supported: [...ALLOWED_ALGORITHMS],
-    userinfo_signing_alg_values_supported: ['RS256'],
+    userinfo_signing_alg_values_supported: [...ALLOWED_ALGORITHMS],
     ...(endpoints.userinfoUrl === undefined ? {} : { userinfo_endpoint: endpoints.userinfoUrl }),
     ...(endpoints.keys === undefined ? {} : { jwks_uri: endpoints.keys.url }),
   };
@@ -338,6 +338,8 @@ function translated(error: unknown, invalid: Refusal): unknown {
     case 'OAUTH_INVALID_RESPONSE':
     case 'OAUTH_UNSUPPORTED_OPERATION':
       if ('body' in seen) return new OneAuthError('unreadable', { step: 'token' });
+      // A missing claim comes with the claims only: its name is in the message alone.
+      if (error.cause instanceof Error && error.cause.message === 'JWT "nonce" (nonce) claim missing') return invalid('the nonce does not match');
       if ('signature' in seen) return invalid('bad signature');
       if ('alg' in seen || ('header' in seen && 'expected' in seen)) return invalid('signed with a refused algorithm');
       return invalid('malformed');
