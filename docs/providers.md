@@ -1,6 +1,6 @@
 # Provider guides
 
-No provider needs code: each one is a block of settings. This page gives, for each provider, what to create on its side, the settings, its quirks, and whether reauthentication works.
+No provider needs code: each one is a block of settings. This page gives, for each provider, what to create on its side, the settings, its quirks, whether reauthentication works, and how it sends groups.
 
 Settings are shown as environment variables; a settings file takes the same names under `auth` (see [the standard](standard.md)). The callback URL to register is the application's own, such as `https://app.example.com/login/oidc/<name>/callback`.
 
@@ -30,11 +30,29 @@ Every OpenID Connect provider needs a confidential client (with a secret), the a
 | GitHub | No | OAuth2 only: refused before the redirection. |
 | Trusted proxy | No | The proxy decides; the application cannot ask. |
 
+## Groups
+
+`Login::groups` holds the groups the provider sends, unchanged, from the claim named by `groups_claim` (`groups` by default): in the ID token, or at userinfo when the ID token lacks it. When the ID token has no such claim, every sign-in reads userinfo: one more request, and the sign-in fails if userinfo fails. A claim that is not a list of strings, or that the provider sends from another endpoint, refuses the sign-in with `InvalidGroups`. The groups are read at sign-in only.
+
+The application maps groups to its roles, in its own settings. Prefer full paths or identifiers to bare names, which two groups can share.
+
+| Provider | How | Values | Checked |
+|---|---|---|---|
+| Keycloak | A Group Membership mapper on the client | Full paths, such as `/admins/pxe`, or bare names | Tested in CI |
+| Authentik | The `profile` scope | Names | Source, untested |
+| Authelia | The `groups` scope, read at userinfo | Names | Documentation, untested |
+| Cloudflare Access (OpenID Connect) | The `groups` scope | Those of the identity provider behind Access | Not verified: the format is not documented |
+| Microsoft Entra ID | **Add groups claim** | Object IDs; refused above 200 groups | Documentation, untested |
+| GitLab | Nothing to configure, read at userinfo | Full paths | Documentation and source, untested |
+| Google, GitHub | None | | |
+| Trusted proxy, Cloudflare Access in front of the application | None: the proxy mode passes no groups on | | |
+
 ## Keycloak
 
 1. In the realm: **Clients** › **Create client**, type OpenID Connect. Turn **Client authentication** on, keep **Standard flow**, and set **Valid redirect URIs** to the callback.
 2. In **Advanced** › **Advanced settings**, set **Proof Key for Code Exchange Code Challenge Method** to S256.
 3. Copy the secret from **Credentials**.
+4. For groups: on the client's **Client scopes** tab, open **`<client>-dedicated`**, then **Add mapper** › **By configuration** › **Group Membership** (**Configure a new mapper** while the scope has none). Set **Token Claim Name** to `groups`, and keep **Full group path** and **Add to ID token** on.
 
 ```sh
 AUTH_OIDC_PROVIDERS=keycloak
@@ -48,6 +66,8 @@ AUTH_OIDC_KEYCLOAK_LABEL=Keycloak
 - `email_verified` is the user's **Email verified** flag.
 - Keycloak names itself in the callback (`iss`) and announces it, so the library requires it: leave **Exclude Issuer From Authentication Response** off.
 - `auth_time` comes with the `basic` scope, added to every client since Keycloak 25.
+- With **Full group path**, each group is its path, such as `/admins/pxe`; without it, its bare name, which groups in different branches can share. Only the groups the person is a direct member of are listed: a member of `/admins/pxe` gets that path, not `/admins` as well.
+- A person in no group gets no claim at all, not an empty list: the library then reads userinfo, and finds no groups there either.
 
 ## Authentik
 
@@ -64,6 +84,7 @@ AUTH_OIDC_AUTHENTIK_LABEL=Authentik
 ```
 
 - The issuer is the one the provider page shows, ending with `/`; a copy without it is tolerated.
+- For groups, add the `profile` scope: `AUTH_OIDC_AUTHENTIK_SCOPES=openid,email,profile`. Its default mapping sends `groups`, the names of the groups the person is a direct member of, in the ID token while the provider's **Include claims in id_token** stays on, as it is by default. Checked in Authentik's source (2026.11), untested.
 - Since Authentik 2025.10, the default `email` mapping sends `email_verified: false`, which stops every invitation. Replace it on this provider with a mapping that reflects a real verification, as Authentik's [Verify email addresses](https://docs.goauthentik.io/add-secure-apps/providers/oauth2/verify-email-address/) describes. Never send `true` unconditionally, and never assign both mappings.
 
 ## Authelia
@@ -99,6 +120,7 @@ AUTH_OIDC_AUTHELIA_CLIENT_SECRET_FILE=/run/secrets/authelia-client-secret
 - The issuer is Authelia's root URL.
 - The ID token carries no email by default; the library reads it at userinfo, so no claims policy is needed.
 - Authelia reports every address as verified for now: an invitation then relies on the address its administrator entered.
+- For groups, add `groups` to the client's `scopes` and to `AUTH_OIDC_AUTHELIA_SCOPES=openid,email,groups`. Since 4.39, Authelia sends them at userinfo only, where the library reads them: no claims policy is needed. From Authelia's documentation, untested.
 
 ## Cloudflare Access
 
@@ -120,6 +142,7 @@ AUTH_OIDC_CLOUDFLARE_ASSUME_EMAIL_VERIFIED=true
 
 - Access sends no `email_verified`.
 - Access's own policy decides who reaches the sign-in; add each person there as well as in the application.
+- For groups, select the `groups` scope in the SaaS application and add it to `AUTH_OIDC_CLOUDFLARE_SCOPES=openid,email,groups`. Access passes on the groups of the identity provider behind it, which must send them; with Entra ID, turn on **Support groups**, which gives object IDs. Cloudflare does not document the format of the values: not verified, check a first sign-in.
 
 ### In front of the application (proxy mode)
 
@@ -152,12 +175,14 @@ AUTH_OIDC_GOOGLE_LABEL=Google
 - `email_verified` always comes with the `email` scope.
 - Google's documentation allows an ID token's `iss` to be `accounts.google.com`, without the scheme. The library expects the discovered `https://accounts.google.com`; a refusal "issued by another issuer" would come from that.
 - Restricting sign-in to a Google Workspace domain is done on Google's side (an internal app) or in the application: the library does not read the `hd` claim.
+- Google sends no groups.
 
 ## Microsoft Entra ID
 
 1. **App registrations** › **New registration**, single tenant, with the callback as a **Web** redirect URI.
 2. **Certificates & secrets** › **New client secret**.
 3. For reauthentication: **Token configuration** › **Add optional claim** › **ID** › `auth_time`.
+4. For groups: **Token configuration** › **Add groups claim**, pick the group types, and keep the claim in the ID token.
 
 ```sh
 AUTH_OIDC_PROVIDERS=entra
@@ -170,6 +195,7 @@ AUTH_OIDC_ENTRA_LABEL=Microsoft
 - Use the tenant ID, a GUID: discovery returns it even when reached by domain name. Multi-tenant issuers (`common`, `organizations`) are not supported.
 - The `email` claim is optional, can be changed by the user's organization, and comes without `email_verified`. Never set `ASSUME_EMAIL_VERIFIED` for Entra ID, and keep linking accounts by subject only.
 - The subject is pairwise: stable for this application, different from the user's object ID.
+- Groups are object IDs (GUIDs) by default. Above 200 groups, Entra ID takes the claim out of the token and points to Microsoft Graph instead, and its userinfo never gives groups: the library refuses the sign-in with `InvalidGroups` rather than report no groups. Choosing **Groups assigned to the application** keeps the list short. From Microsoft's documentation, untested.
 
 ## GitLab
 
@@ -185,6 +211,7 @@ AUTH_OIDC_GITLAB_LABEL=GitLab
 
 - For a self-managed instance, the issuer is its URL.
 - `email_verified` tells whether the primary email is verified.
+- Groups need no setting: the ID token only carries `groups_direct`, so the library reads `groups` at userinfo, the full paths of the person's groups, including those inherited through a parent group. `AUTH_OIDC_GITLAB_GROUPS_CLAIM=groups_direct` reads the ID token alone, with direct memberships only. From GitLab's documentation and source, untested.
 
 ## GitHub
 
