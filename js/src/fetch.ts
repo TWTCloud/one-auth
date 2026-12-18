@@ -21,19 +21,25 @@ export function isAcceptable(url: URL, loopbackAllowed: boolean): boolean {
 }
 
 /**
- * Wraps `fetch` so that no redirection is followed and every request has a deadline. A
- * redirection, or a request that cannot be sent, becomes an error that names `step` only.
+ * Wraps `fetch` so that no redirection is followed and every request has a deadline. A request
+ * that cannot be sent becomes an error that names `step` only; a redirection is returned as is.
  */
-export function guardedFetch(fetch: Fetch, step: Step): Fetch {
+export function sendRequest(fetch: Fetch, step: Step): Fetch {
   return async (input, init = {}) => {
     const deadline = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
     const signal = init.signal ? AbortSignal.any([init.signal, deadline]) : deadline;
-    let response: Response;
     try {
-      response = await fetch(input, { ...init, redirect: 'manual', signal });
+      return await fetch(input, { ...init, redirect: 'manual', signal });
     } catch (error) {
       throw new OneAuthError('unreachable', { step, reason: transportProblem(error) });
     }
+  };
+}
+
+/** `sendRequest`, where a redirection is an error too. */
+export function guardedFetch(fetch: Fetch, step: Step): Fetch {
+  return async (input, init) => {
+    const response = await sendRequest(fetch, step)(input, init);
     if (response.status >= 300 && response.status < 400) {
       await response.body?.cancel();
       throw new OneAuthError('status', { step, status: response.status });

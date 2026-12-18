@@ -121,7 +121,8 @@ export class Oidc {
   /** Starts a sign-in: keep `pending` behind the browser's cookie, then redirect to `authorizationUrl`. */
   async begin(provider: string, redirectUrl: string, options: BeginOptions = {}): Promise<Begin> {
     const chosen = this.#provider(provider);
-    checkedRedirectUrl(redirectUrl);
+    // Sent and stored as parsed, as the crate does.
+    const callbackUrl = checkedRedirectUrl(redirectUrl).href;
     const state = randomToken();
     const verifier = randomToken();
     let url: URL;
@@ -145,7 +146,7 @@ export class Oidc {
     }
     url.searchParams.set('response_type', 'code');
     url.searchParams.set('client_id', chosen.clientId);
-    url.searchParams.set('redirect_uri', redirectUrl);
+    url.searchParams.set('redirect_uri', callbackUrl);
     url.searchParams.set('state', state);
     url.searchParams.set('code_challenge', createHash('sha256').update(verifier).digest('base64url'));
     url.searchParams.set('code_challenge_method', 'S256');
@@ -153,7 +154,7 @@ export class Oidc {
       provider: chosen.name,
       state,
       pkce_verifier: verifier,
-      redirect_url: redirectUrl,
+      redirect_url: callbackUrl,
       started_at: Math.floor(Date.now() / 1000),
     };
     if (nonce !== undefined) pending.nonce = nonce;
@@ -209,7 +210,13 @@ export class Oidc {
     };
     if (verified.authTime !== undefined) login.authTime = verified.authTime;
     if (stored.data !== undefined) login.data = stored.data;
-    return login;
+    const { issuer, emailVerified } = login.identity;
+    return hiddenWhenInspected(
+      login,
+      () =>
+        `Login { identity: Identity { issuer: '${issuer}', email_verified: ${emailVerified}, .. }, ` +
+        `auth_time: ${login.authTime}, reauthenticated: ${login.reauthenticated}, .. }`,
+    );
   }
 
   #provider(name: string): Provider {
@@ -298,7 +305,7 @@ function isValidName(name: string): boolean {
 }
 
 function checkedRedirectUrl(redirectUrl: string): URL {
-  const url = URL.parse(redirectUrl);
+  const url = typeof redirectUrl === 'string' ? URL.parse(redirectUrl) : null;
   if (url === null || !isAcceptable(url, true) || url.hash !== '' || redirectUrl.includes('#')) {
     throw new OneAuthError('invalid_redirect_url');
   }
@@ -345,7 +352,7 @@ function randomToken(): string {
   return randomBytes(32).toString('base64url');
 }
 
-/** Keeps the state and the PKCE verifier out of logs: `util.inspect` shows only `shown()`. */
+/** Keeps secrets and personal data out of logs: `util.inspect` shows only `shown()`. */
 function hiddenWhenInspected<T extends object>(value: T, shown: () => string): T {
   Object.defineProperty(value, INSPECT, { value: shown, enumerable: false });
   return value;

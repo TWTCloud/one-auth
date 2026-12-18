@@ -116,8 +116,9 @@ export class Discovery {
     const authorizationEndpoint = endpoint(metadata.authorization_endpoint);
     const tokenEndpoint = endpoint(metadata.token_endpoint);
     const keysUrl = endpoint(metadata.jwks_uri);
-    const userinfoEndpoint = metadata.userinfo_endpoint === undefined ? undefined : endpoint(metadata.userinfo_endpoint);
-    const methods = metadata.token_endpoint_auth_methods_supported;
+    // `null` is absent, as for every optional field of the crate.
+    const userinfoEndpoint = metadata.userinfo_endpoint == null ? undefined : endpoint(metadata.userinfo_endpoint);
+    const methods = metadata.token_endpoint_auth_methods_supported ?? undefined;
     if (methods !== undefined && !(Array.isArray(methods) && methods.every((method) => typeof method === 'string'))) {
       throw unreadable();
     }

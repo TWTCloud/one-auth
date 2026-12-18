@@ -1,6 +1,6 @@
 import { isObject, optionalBoolean, optionalString } from '../claims.ts';
 import { OneAuthError } from '../error.ts';
-import { getJson, guardedFetch } from '../fetch.ts';
+import { guardedFetch, sendRequest } from '../fetch.ts';
 import { normalizeEmail, type Identity } from '../identity.ts';
 import { CLOCK_SKEW_S, verifyJwt } from '../keys.ts';
 import { errorCode } from './callback.ts';
@@ -51,12 +51,14 @@ export async function finishOidc(provider: Provider, discovered: Discovered, exc
   if (typeof subject !== 'string' || subject === '') {
     throw invalid('it has no subject');
   }
-  if (claims.azp !== undefined && claims.azp !== provider.clientId) {
+  const malformedToken = () => invalid('malformed');
+  const party = optionalString(claims.azp, malformedToken);
+  if (party !== undefined && party !== provider.clientId) {
     throw invalid('issued to another party');
   }
-  const authTime = claims.auth_time;
+  const authTime = claims.auth_time ?? undefined;
   if (authTime !== undefined && !Number.isFinite(authTime)) {
-    throw invalid('malformed');
+    throw malformedToken();
   }
   const reauthentication = exchange.reauthentication;
   if (reauthentication !== undefined) {
@@ -69,7 +71,6 @@ export async function finishOidc(provider: Provider, discovered: Discovered, exc
     }
   }
 
-  const malformedToken = () => invalid('malformed');
   let email = optionalString(claims.email, malformedToken);
   let emailVerified = optionalBoolean(claims.email_verified, malformedToken);
   const groupsClaim = provider.groupsClaim;
@@ -78,10 +79,7 @@ export async function finishOidc(provider: Provider, discovered: Discovered, exc
   const needsGroups = groupsClaim !== undefined && groups === undefined;
   if ((needsEmail || needsGroups) && discovered.userinfoEndpoint !== undefined) {
     const unreadable = () => new OneAuthError('unreadable', { step: 'userinfo' });
-    const userinfo = await getJson(provider.fetch, 'userinfo', discovered.userinfoEndpoint, {
-      accept: 'application/json',
-      authorization: `Bearer ${tokens.access_token}`,
-    });
+    const userinfo = await readUserinfo(provider, discovered, discovered.userinfoEndpoint, tokens.access_token);
     if (!isObject(userinfo) || typeof userinfo.sub !== 'string') {
       throw unreadable();
     }
@@ -111,8 +109,47 @@ export async function finishOidc(provider: Provider, discovered: Discovered, exc
 }
 
 /**
- * Sends the authorization code to the token endpoint. An OAuth error in the body is a refusal,
- * even with a success status, as GitHub sends them.
+ * Reads userinfo as JSON, or as a JWT signed by the provider for this client when the provider
+ * signs it, as openidconnect does. Another content type is refused with the response's status.
+ */
+async function readUserinfo(provider: Provider, discovered: Discovered, url: string, accessToken: string): Promise<unknown> {
+  const response = await guardedFetch(provider.fetch, 'userinfo')(url, {
+    headers: { accept: 'application/json', authorization: `Bearer ${accessToken}` },
+  });
+  if (response.status !== 200) {
+    await response.body?.cancel();
+    throw new OneAuthError('status', { step: 'userinfo', status: response.status });
+  }
+  const unreadable = () => new OneAuthError('unreadable', { step: 'userinfo' });
+  const type = (response.headers.get('content-type') ?? 'application/json').split(';')[0]!.toLowerCase();
+  if (type === 'application/json') {
+    try {
+      return JSON.parse(await response.text());
+    } catch {
+      throw unreadable();
+    }
+  }
+  if (type === 'application/jwt') {
+    try {
+      return await verifyJwt(
+        await response.text(),
+        discovered.keys,
+        { issuer: discovered.issuer, audience: provider.clientId, required: [] },
+        'invalid_id_token',
+      );
+    } catch (error) {
+      if (error instanceof OneAuthError && error.code === 'invalid_id_token') throw unreadable();
+      throw error;
+    }
+  }
+  await response.body?.cancel();
+  throw new OneAuthError('status', { step: 'userinfo', status: response.status });
+}
+
+/**
+ * Sends the authorization code to the token endpoint, and reads the answer as oauth2 does: an
+ * OAuth error in the body is a refusal, even with a success status, as GitHub sends them, and so
+ * is an empty error, a redirection or a success that is not JSON.
  */
 export async function requestTokens(
   provider: Provider,
@@ -138,25 +175,41 @@ export async function requestTokens(
     body.set('client_id', provider.clientId);
     body.set('client_secret', provider.clientSecret);
   }
-  const response = await guardedFetch(provider.fetch, 'token')(tokenUrl, {
+  const response = await sendRequest(provider.fetch, 'token')(tokenUrl, {
     method: 'POST',
     headers,
     body: body.toString(),
   });
+  const text = await response.text();
+  const refused = (error?: string) => new OneAuthError('token_refused', error === undefined ? {} : { error: errorCode(error) });
   const unreadable = () => new OneAuthError('unreadable', { step: 'token' });
-  let json: unknown;
+  const oauthError = () => {
+    const json = parsed(text);
+    return isObject(json) && typeof json.error === 'string' ? json.error : undefined;
+  };
+  if (response.status !== 200) {
+    if (text === '') throw refused();
+    const error = oauthError();
+    throw error === undefined ? unreadable() : refused(error);
+  }
+  const type = response.headers.get('content-type');
+  if ((type !== null && !type.toLowerCase().startsWith('application/json')) || text === '') {
+    throw refused();
+  }
+  const json = parsed(text);
+  if (isObject(json) && typeof json.access_token === 'string' && typeof json.token_type === 'string') {
+    return json as Claims & { access_token: string };
+  }
+  const error = oauthError();
+  throw error === undefined ? unreadable() : refused(error);
+}
+
+function parsed(text: string): unknown {
   try {
-    json = await response.json();
+    return JSON.parse(text);
   } catch {
-    throw unreadable();
+    return undefined;
   }
-  if (isObject(json) && typeof json.error === 'string') {
-    throw new OneAuthError('token_refused', { error: errorCode(json.error) });
-  }
-  if (!response.ok || !isObject(json) || typeof json.access_token !== 'string' || json.access_token === '') {
-    throw unreadable();
-  }
-  return json as Claims & { access_token: string };
 }
 
 function readGroups(claims: Claims, name: string): string[] | undefined {

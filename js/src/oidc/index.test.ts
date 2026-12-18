@@ -6,6 +6,8 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { inspect } from 'node:util';
 
+import { SignJWT } from 'jose';
+
 import { OneAuthError, type ErrorCode } from '../error.ts';
 import { Secret, type OidcSettings, type ProviderSettings } from '../settings.ts';
 import { claims, forgedKey, jwks, MockHttp, sign, signingKey, unsigned } from '../testing/index.ts';
@@ -787,4 +789,119 @@ test('github_enterprise_uses_api_v3', async () => {
   const login = await oidc.finish('github', begin.pending, `state=${begin.pending.state}&code=gh-code`);
   assert.equal(login.identity.issuer, 'https://github.example.test');
   assert.equal(login.identity.subject, '42');
+});
+
+// Found by the review of the TypeScript package: behaviors of the crate that no Rust test pins.
+
+test('signed_userinfo_is_verified', async () => {
+  const flow = await Flow.withGroups();
+  const userinfo = { iss: ISSUER, aud: CLIENT_ID, sub: SUBJECT, email: 'Jane@Example.test', email_verified: true, groups: GROUPS };
+  flow.http.push('GET', USERINFO, 200, 'application/jwt; charset=utf-8', await sign(userinfo, await signingKey()));
+  const login = await flow.finishSigned(without(flow.claims(), 'email', 'email_verified'));
+  assert.equal(login.identity.email, 'jane@example.test');
+  assert.ok(login.identity.emailVerified);
+  assert.deepEqual(login.groups, GROUPS);
+});
+
+test('signed_userinfo_must_come_from_the_provider_for_this_client', async () => {
+  const valid = { iss: ISSUER, aud: CLIENT_ID, sub: SUBJECT, email: 'jane@example.test', email_verified: true };
+  const cases: [string, Record<string, unknown>, boolean, ErrorCode][] = [
+    ['forged', valid, true, 'unreadable'],
+    ['without issuer', without(valid, 'iss'), false, 'unreadable'],
+    ['from another issuer', { ...valid, iss: 'https://elsewhere.example.test' }, false, 'unreadable'],
+    ['without audience', without(valid, 'aud'), false, 'unreadable'],
+    ['for another client', { ...valid, aud: 'other-app' }, false, 'unreadable'],
+    ['about another person', { ...valid, sub: 'someone-else' }, false, 'subject_mismatch'],
+  ];
+  for (const [name, userinfo, forged, code] of cases) {
+    const flow = await Flow.create();
+    flow.http.push('GET', USERINFO, 200, 'application/jwt', await sign(userinfo, forged ? await forgedKey() : await signingKey()));
+    await assert.rejects(
+      flow.finishSigned(without(flow.claims(), 'email')),
+      (error) => error instanceof OneAuthError && error.code === code && (code !== 'unreadable' || error.step === 'userinfo'),
+      name,
+    );
+  }
+});
+
+test('userinfo_of_another_content_type_is_refused', async () => {
+  const flow = await Flow.create();
+  flow.http.push('GET', USERINFO, 200, 'text/html', JSON.stringify({ sub: SUBJECT, email: 'jane@example.test' }));
+  await assert.rejects(
+    flow.finishSigned(without(flow.claims(), 'email')),
+    (error) => error instanceof OneAuthError && error.code === 'status' && error.step === 'userinfo' && error.status === 200,
+  );
+});
+
+test('null_is_absent_in_tokens_and_discovery', async () => {
+  const document = { ...discovery(ISSUER), userinfo_endpoint: null, token_endpoint_auth_methods_supported: null };
+  const flow = await Flow.start(await providerWith(document));
+  const login = await flow.finishSigned({ ...flow.claims(), azp: null, auth_time: null });
+  assert.equal(login.identity.email, 'jane.doe@example.test');
+  assert.equal(login.authTime, undefined);
+});
+
+test('callback_url_is_sent_as_parsed', async () => {
+  const client = await oidc(await provider());
+  const begin = await client.begin('keycloak', ' https://APP.example.test:443/login/oidc/keycloak/callback');
+  assert.equal(query(begin.authorizationUrl).redirect_uri, CALLBACK);
+  assert.equal(begin.pending.redirect_url, CALLBACK);
+  await assert.rejects(client.begin('keycloak', new URL(CALLBACK) as unknown as string), refusal('invalid_redirect_url'));
+});
+
+test('token_endpoint_failures_are_reported_as_the_crate_does', async () => {
+  const tokens = JSON.stringify({ access_token: 'access-123', token_type: 'Bearer' });
+  const cases: [number, string, string, ErrorCode, string?][] = [
+    [401, 'application/json', '', 'token_refused'],
+    [302, 'text/html', '', 'token_refused'],
+    [400, 'application/json', JSON.stringify({ error: 'invalid_grant' }), 'token_refused', 'invalid_grant'],
+    [500, 'text/html', '<html>Internal error</html>', 'unreadable'],
+    [200, 'text/html', tokens, 'token_refused'],
+    [200, 'application/json', '', 'token_refused'],
+    [200, 'application/json', JSON.stringify({ access_token: 'access-123' }), 'unreadable'],
+  ];
+  for (const [status, contentType, body, code, oauthError] of cases) {
+    const flow = await Flow.create();
+    flow.http.push('POST', TOKEN, status, contentType, body);
+    await assert.rejects(
+      flow.finish(),
+      (error) =>
+        error instanceof OneAuthError &&
+        error.code === code &&
+        error.error === oauthError &&
+        (code !== 'unreadable' || error.step === 'token'),
+      `${status} ${contentType} ${JSON.stringify(body)}`,
+    );
+  }
+});
+
+test('id_tokens_of_another_type_are_refused', async () => {
+  const key = await signingKey();
+  const signed = (claims: Record<string, unknown>, header: Record<string, unknown>, crit: Record<string, boolean> = {}) =>
+    new SignJWT(claims).setProtectedHeader({ alg: key.alg, kid: key.kid, ...header }).sign(key.privateKey, { crit });
+  for (const header of [{}, { typ: 'JWT' }, { typ: 'application/jwt' }]) {
+    const flow = await Flow.create();
+    flow.tokenReply(await signed(flow.claims(), header));
+    await flow.finish();
+  }
+  const refused: [Record<string, unknown>, Record<string, boolean>?][] = [
+    [{ typ: 'at+jwt' }],
+    [{ typ: 'JWT', cty: 'JWT' }],
+    [{ typ: 'JWT', crit: ['acme'], acme: true }, { acme: true }],
+  ];
+  for (const [header, crit] of refused) {
+    const flow = await Flow.create();
+    flow.tokenReply(await signed(flow.claims(), header, crit));
+    assert.equal(await idTokenRefusal(flow.finish()), 'malformed', JSON.stringify(header));
+  }
+});
+
+test('login_inspection_hides_the_person_and_the_data', async () => {
+  const flow = await Flow.start(await provider(), undefined, { data: 'invitation-s3cret' });
+  const login = await flow.finishSigned(flow.claims());
+  const shown = inspect(login, { depth: 5 });
+  for (const hidden of [SUBJECT, 'jane.doe@example.test', 'invitation-s3cret']) {
+    assert.ok(!shown.includes(hidden), shown);
+  }
+  assert.equal(login.data, 'invitation-s3cret');
 });

@@ -1,6 +1,7 @@
 import { createLocalJWKSet, decodeProtectedHeader, errors, jwtVerify, type JSONWebKeySet, type JWTPayload } from 'jose';
 
 import { OneAuthError } from './error.ts';
+import { sameSecret } from './oidc/callback.ts';
 import { getJson, type Fetch } from './fetch.ts';
 import { Attempts } from './retry.ts';
 
@@ -99,7 +100,12 @@ export interface Expected {
   /** The one audience the token must name. */
   audience: string;
   nonce?: string;
+  /** Claims the token must have: `exp` and `iat` unless told otherwise, as for signed userinfo. */
+  required?: string[];
 }
+
+// RFC 7515, section 4.1.9: a media type without `/` is under `application/`.
+const ALLOWED_TYPES = new Set(['application/jwt', 'application/jose']);
 
 /**
  * Verifies the signature, issuer, audience, expiry and, when given, nonce of a token shaped like
@@ -113,21 +119,27 @@ export async function verifyJwt(
   refusal: 'invalid_id_token' | 'invalid_access_token',
 ): Promise<JWTPayload> {
   const invalid = (reason: string) => new OneAuthError(refusal, { reason });
-  let algorithm: unknown;
+  let header: Record<string, unknown>;
   try {
-    algorithm = decodeProtectedHeader(token).alg;
+    header = decodeProtectedHeader(token);
   } catch {
     throw invalid('malformed');
   }
-  if (algorithm === 'none') {
+  if (header.alg === 'none') {
     throw invalid('unsigned');
+  }
+  // As openidconnect: `typ` absent or a JWT, no `cty` (nested or other content), no `crit`.
+  const type = header.typ;
+  const normalizedType = typeof type === 'string' ? (type.includes('/') ? type : `application/${type}`).toLowerCase() : undefined;
+  if ((type !== undefined && (normalizedType === undefined || !ALLOWED_TYPES.has(normalizedType))) || header.cty !== undefined || header.crit !== undefined) {
+    throw invalid('malformed');
   }
   const verify = (keySet: JSONWebKeySet) =>
     jwtVerify(token, createLocalJWKSet(keySet), {
       algorithms: [...ALLOWED_ALGORITHMS],
       issuer: expected.issuer,
       clockTolerance: CLOCK_SKEW_S,
-      requiredClaims: ['exp', 'iat'],
+      requiredClaims: expected.required ?? ['exp', 'iat'],
     });
   let payload: JWTPayload;
   try {
@@ -147,7 +159,7 @@ export async function verifyJwt(
   if (!(audience === expected.audience || (Array.isArray(audience) && audience.length === 1 && audience[0] === expected.audience))) {
     throw invalid('issued for another audience');
   }
-  if (expected.nonce !== undefined && payload.nonce !== expected.nonce) {
+  if (expected.nonce !== undefined && (typeof payload.nonce !== 'string' || !sameSecret(payload.nonce, expected.nonce))) {
     throw invalid('the nonce does not match');
   }
   return payload;
