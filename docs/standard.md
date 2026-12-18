@@ -142,7 +142,7 @@ Rules:
 ### Groups
 
 - The groups are the claim named by `groups_claim`, `groups` by default, in the ID token. When the ID token does not have it, or has it as `null`, userinfo's is used. An empty list in the ID token is an answer: userinfo is not read for it.
-- The claim must be a list of strings. Anything else, such as a single string or a list holding a number, refuses the sign-in instead of giving no groups: an application may deny access by group, and a broken mapping at the provider must not lift that silently.
+- The claim must be a list of strings. Anything else, such as a single string or a list holding a number, refuses the sign-in instead of giving no groups: an application may deny access by group, and a broken mapping at the provider must not lift that silently. So does a groups claim announced as distributed (`_claim_names`, [OpenID Connect Core 5.6.2](https://openid.net/specs/openid-connect-core-1_0.html#AggregatedDistributedClaims)), which Entra ID sends instead of the groups above 200 of them: the library calls no other endpoint to fetch it.
 - When neither the ID token nor userinfo has the claim, or the provider has no userinfo endpoint, there are no groups. GitHub has none.
 - The groups are passed on as the provider sent them, in its order: no trimming, no change of case, no sorting, no deduplication. Whether they are names, paths or identifiers depends on the provider and on its mapping.
 - Turning groups into roles or rights belongs to the application, which names the groups it trusts in its own settings. A group's name is the provider's: renaming it, moving it, or changing provider changes what the application receives.

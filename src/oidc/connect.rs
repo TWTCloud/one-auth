@@ -201,9 +201,14 @@ where
 }
 
 /// The groups in the claim `name`, as the provider wrote them. `None` when the claim is absent or
-/// null. Anything but a list of strings is refused rather than read as no groups: an application
-/// may deny access by group, and a broken mapping must not lift that.
+/// null. Groups that cannot be read are refused rather than read as none: an application may deny
+/// access by group, and a broken mapping must not lift that.
 fn groups(claims: &OtherClaims, name: &str) -> Result<Option<Vec<String>>, Error> {
+    // A distributed claim (OpenID Connect Core 5.6.2) holds the groups at another endpoint, as
+    // Entra ID does above 200 groups. The library fetches nothing more.
+    if claims.0.get("_claim_names").and_then(|names| names.get(name)).is_some() {
+        return Err(Error::InvalidGroups);
+    }
     match claims.0.get(name) {
         None | Some(Value::Null) => Ok(None),
         Some(Value::Array(items)) => items

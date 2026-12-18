@@ -599,6 +599,29 @@ fn groups_that_are_not_a_list_of_strings_are_refused() {
 }
 
 #[test]
+fn distributed_groups_are_refused() {
+    // Entra ID above 200 groups: the claim moves to Microsoft Graph, which the library does not call.
+    let flow = Flow::new();
+    let overage = adding(
+        flow.claims_without_groups(),
+        json!({
+            "_claim_names": {"groups": "src1"},
+            "_claim_sources": {"src1": {"endpoint": "https://graph.example.test/v1.0/users/1/getMemberObjects"}},
+        }),
+    );
+    assert_eq!(flow.finish_signed(overage).err(), Some(Error::InvalidGroups));
+    assert_eq!(flow.http.count(USERINFO), 0);
+
+    let flow = Flow::new();
+    let other_claim = adding(
+        flow.claims_without_groups(),
+        json!({"_claim_names": {"address": "src1"}}),
+    );
+    flow.userinfo_reply(json!({"sub": SUBJECT}));
+    assert!(flow.finish_signed(other_claim).unwrap().groups.is_empty());
+}
+
+#[test]
 fn reauthentication_adds_prompt_and_max_age() {
     let options = BeginOptions {
         reauthenticate: Some(SUBJECT.into()),

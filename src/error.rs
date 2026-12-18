@@ -73,7 +73,8 @@ pub enum Error {
     /// The userinfo endpoint answered about another subject than the ID token's.
     SubjectMismatch,
     /// The claim named by `groups_claim`, in the ID token or at userinfo, is not a list of
-    /// strings: the provider's mapping, or the setting, is wrong.
+    /// strings, or the provider sends it from another endpoint, as Entra ID does above 200 groups.
+    /// The provider's mapping, or the setting, needs changing.
     InvalidGroups,
     /// The provider cannot reauthenticate: GitHub.
     ReauthenticationUnsupported,
@@ -141,7 +142,9 @@ impl fmt::Display for Error {
             Self::TokenRefused { error: None } => f.write_str("the provider refused the authorization code"),
             Self::InvalidIdToken { reason } => write!(f, "the ID token is invalid: {reason}"),
             Self::SubjectMismatch => f.write_str("the userinfo endpoint answered about another subject"),
-            Self::InvalidGroups => f.write_str("the provider's groups claim is not a list of strings"),
+            Self::InvalidGroups => {
+                f.write_str("the provider's groups claim is not a list of strings, or is sent from another endpoint")
+            }
             Self::ReauthenticationUnsupported => f.write_str("this provider cannot reauthenticate"),
             Self::ReauthenticationNotProven => f.write_str("the provider did not prove a recent authentication"),
             Self::WrongAccount => {
