@@ -28,6 +28,8 @@ allow = [
 [bans]
 multiple-versions = "allow"
 wildcards = "deny"
+# The end-to-end tests (publish = false) depend on the library by path.
+allow-wildcard-paths = true
 
 [sources]
 unknown-registry = "deny"

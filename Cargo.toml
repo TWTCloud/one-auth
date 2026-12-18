@@ -11,6 +11,11 @@ keywords = ["oidc", "authentication", "oauth2", "openid-connect", "cloudflare-ac
 categories = ["authentication", "web-programming"]
 include = ["src/**/*.rs", "docs/*.md", "README.md", "LICENSE-APACHE", "LICENSE-MIT"]
 
+[workspace]
+# The end-to-end tests need a running Keycloak: CI runs them, `cargo test` does not.
+members = ["e2e"]
+default-members = ["."]
+
 [dependencies]
 chrono = { version = "0.4.38", default-features = false, features = ["clock", "std", "wasmbind"] }
 http = "1.1"
