@@ -2,7 +2,7 @@
 
 One authentication standard for Rust web applications: choosing an identity provider becomes a configuration choice, never a code change.
 
-> **Status: design.** There is no code yet. The scope and the open decisions are in [#1](https://github.com/TWTCloud/one-auth/issues/1).
+> **Status: design.** There is no code yet. The standard is written down in [docs/standard.md](docs/standard.md); the scope and the decisions are in [#1](https://github.com/TWTCloud/one-auth/issues/1).
 
 ## Three modes, the same settings in every application
 

@@ -1,0 +1,195 @@
+# The one-auth authentication standard
+
+This document is the reference for every application that follows the one-auth standard, whether it uses the Rust library or implements the same rules in another language. The library implements this document; where they disagree, one of them has a bug.
+
+## Scope
+
+An application authenticates people in one or more of three modes:
+
+1. **OIDC**: sign-in through one or more providers, by redirection. OpenID Connect, plus GitHub, which only offers OAuth2.
+2. **Proxy**: trust the identity set by a declared reverse proxy, or verify the signed token of Cloudflare Access.
+3. **Local accounts**: password and TOTP, managed by the application.
+
+A sign-in produces an **identity**: issuer, subject, email, and whether the email is verified. The application links the identity to its own account, opens its own session and keeps its own records. The standard covers none of that.
+
+## Settings
+
+The same settings exist in every application. In a settings file they live under an `auth` key. As environment variables they are named after their path, in capitals, with the `AUTH_` prefix and no application prefix, so the same block works in every application.
+
+```json
+{
+  "auth": {
+    "oidc": {
+      "providers": [
+        {
+          "name": "keycloak",
+          "issuer": "https://sso.example.com/realms/main",
+          "client_id": "my-app",
+          "client_secret_file": "/run/secrets/keycloak-client-secret"
+        },
+        {
+          "name": "github",
+          "kind": "github",
+          "client_id": "Ov23liExampleClientId",
+          "client_secret_file": "/run/secrets/github-client-secret",
+          "label": "GitHub"
+        }
+      ]
+    },
+    "proxy": {
+      "trusted_networks": ["192.0.2.7/32"],
+      "user_header": "Remote-User",
+      "email_header": "Remote-Email"
+    },
+    "local": {
+      "enabled": true
+    }
+  }
+}
+```
+
+The same settings as environment variables:
+
+```sh
+AUTH_OIDC_PROVIDERS=keycloak,github
+AUTH_OIDC_KEYCLOAK_ISSUER=https://sso.example.com/realms/main
+AUTH_OIDC_KEYCLOAK_CLIENT_ID=my-app
+AUTH_OIDC_KEYCLOAK_CLIENT_SECRET_FILE=/run/secrets/keycloak-client-secret
+AUTH_OIDC_GITHUB_KIND=github
+AUTH_OIDC_GITHUB_CLIENT_ID=Ov23liExampleClientId
+AUTH_OIDC_GITHUB_CLIENT_SECRET_FILE=/run/secrets/github-client-secret
+AUTH_OIDC_GITHUB_LABEL=GitHub
+AUTH_PROXY_TRUSTED_NETWORKS=192.0.2.7/32
+AUTH_PROXY_USER_HEADER=Remote-User
+AUTH_PROXY_EMAIL_HEADER=Remote-Email
+AUTH_LOCAL_ENABLED=true
+```
+
+| File | Environment variable | Meaning |
+|---|---|---|
+| `auth.oidc.providers[].name` | `AUTH_OIDC_PROVIDERS` (names, comma-separated) | Provider name. The order is the order of the sign-in buttons. |
+| `auth.oidc.providers[].issuer` | `AUTH_OIDC_<NAME>_ISSUER` | Issuer URL, HTTPS |
+| `auth.oidc.providers[].client_id` | `AUTH_OIDC_<NAME>_CLIENT_ID` | Client ID |
+| `auth.oidc.providers[].client_secret_file` | `AUTH_OIDC_<NAME>_CLIENT_SECRET_FILE` | File holding the client secret |
+| `auth.oidc.providers[].client_secret` | `AUTH_OIDC_<NAME>_CLIENT_SECRET` | The client secret itself, for platforms without files (Cloudflare Workers) |
+| `auth.oidc.providers[].kind` | `AUTH_OIDC_<NAME>_KIND` | `oidc` (default) or `github` |
+| `auth.oidc.providers[].label` | `AUTH_OIDC_<NAME>_LABEL` | Text of the sign-in button; defaults to the name |
+| `auth.oidc.providers[].scopes` | `AUTH_OIDC_<NAME>_SCOPES` (comma-separated) | Defaults to `openid,email`, or `user:email` for GitHub |
+| `auth.oidc.providers[].assume_email_verified` | `AUTH_OIDC_<NAME>_ASSUME_EMAIL_VERIFIED` | Defaults to `false` |
+| `auth.proxy.trusted_networks` | `AUTH_PROXY_TRUSTED_NETWORKS` (comma-separated) | Networks of the proxies allowed to assert an identity |
+| `auth.proxy.user_header` | `AUTH_PROXY_USER_HEADER` | Header carrying the user name; required with `trusted_networks`, no default |
+| `auth.proxy.email_header` | `AUTH_PROXY_EMAIL_HEADER` | Header carrying the email; optional |
+| `auth.proxy.assume_email_verified` | `AUTH_PROXY_ASSUME_EMAIL_VERIFIED` | Defaults to `false` |
+| `auth.proxy.cloudflare_access.team_domain` | `AUTH_PROXY_CLOUDFLARE_ACCESS_TEAM_DOMAIN` | `https://<team>.cloudflareaccess.com` |
+| `auth.proxy.cloudflare_access.audience` | `AUTH_PROXY_CLOUDFLARE_ACCESS_AUDIENCE` | The application's AUD tag |
+| `auth.local.enabled` | `AUTH_LOCAL_ENABLED` | Defaults to `true` |
+
+Rules:
+
+- A provider name has 1 to 32 characters among `a-z`, `0-9` and `-`, starts with a letter or a digit, and is unique. It appears in the callback path chosen by the application, such as `/login/oidc/keycloak/callback`, and in the variable names, in capitals with `-` replaced by `_`: `my-idp` gives `AUTH_OIDC_MY_IDP_ISSUER`.
+- An empty variable is the same as an unset one, so that a `.env` file can list every variable.
+- Lists are comma-separated. Spaces around items are ignored; empty items are refused.
+- Booleans are `true` or `false`.
+- A provider needs exactly one of `client_secret` and `client_secret_file`. The file holds the secret alone; a trailing newline is ignored.
+- Unknown keys in a settings file are refused.
+- A mode is on as soon as it is configured: OIDC with at least one provider, proxy with `trusted_networks` or `cloudflare_access`. Local accounts are on unless `auth.local.enabled` is `false`. There is no `AUTH_MODE`.
+- The callback URL is not a setting: the application builds it from its public origin and its route.
+- Trusting a proxy for the identity is separate from trusting it for the client's address: an application's list of proxies allowed to set `X-Forwarded-For` is never reused here.
+
+## Identity
+
+| Mode | Issuer | Subject |
+|---|---|---|
+| OIDC | `iss` of the ID token | `sub` |
+| GitHub | `https://github.com`, or the GitHub Enterprise Server URL | Numeric user ID |
+| Proxy, trusted header | `proxy` | Value of `user_header` |
+| Proxy, Cloudflare Access | Team domain, such as `https://example.cloudflareaccess.com` | `sub` |
+
+- An account is linked to the pair (issuer, subject), never to an email alone. Changing provider, or the issuer URL, changes the pair: people then link their account again.
+- The email is trimmed and lowercased. It may be absent.
+- The email is verified only when the provider says so (`email_verified: true`, also accepted as the string `"true"`), or when the provider says nothing and `assume_email_verified` is `true`. An explicit `false` stays false.
+- A verified email is good enough to accept an invitation sent to that address. It is never enough to link an existing account automatically: with a provider that does not check addresses, anyone could take an account.
+
+## OIDC mode
+
+### Sign-in
+
+1. The application asks to sign in with a provider name and its callback URL. It may ask for reauthentication, and give a value to carry through the round trip, such as an invitation token or a page to return to.
+2. Discovery reads `{issuer}/.well-known/openid-configuration`. The document's `issuer` must equal the configured issuer. A difference of one trailing slash is tolerated, since Authentik's issuers end with `/`, and the document's value is then used. Discovery is cached for 24 hours.
+3. The issuer and every endpoint (authorization, token, userinfo, keys) must be HTTPS. Plain HTTP is accepted only for a loopback issuer (`localhost`, `127.0.0.1`, `[::1]`) whose endpoints are loopback too, for tests.
+4. The authorization request carries `response_type=code`, `client_id`, `redirect_uri`, `scope` (`openid` plus the configured scopes), `state`, `nonce`, and `code_challenge` with `code_challenge_method=S256`. Reauthentication adds `prompt=login` and `max_age=0`.
+5. The application keeps the pending login (see below) and redirects the browser.
+
+### Callback
+
+1. The application finds the pending login through its own cookie, and passes it with the query string of the callback.
+2. The callback is refused when:
+   - the pending login is older than 10 minutes;
+   - it arrives for another provider than the pending login's;
+   - a parameter appears twice;
+   - `error` is present (reported with its code, such as `access_denied`);
+   - `state` differs from the pending login's (compared in constant time);
+   - `iss` is present and differs from the issuer ([RFC 9207](https://www.rfc-editor.org/rfc/rfc9207));
+   - `code` is missing.
+3. The token request sends the code, the PKCE verifier and the same `redirect_uri`. The client authenticates with `client_secret_basic`, or with `client_secret_post` when the provider does not offer basic.
+4. The ID token is checked: signature with the provider's keys (RS256, RS384, RS512, PS256, PS384, PS512, ES256, ES384 or EdDSA; never HMAC or `none`), `iss`, `aud` containing the client ID and no other audience, `azp` equal to the client ID when present, `exp`, and `nonce`. An unknown key ID makes the keys be fetched again, at most once a minute.
+5. When the ID token has no `email` or no `email_verified`, both are read from the userinfo endpoint, whose `sub` must equal the ID token's. Authelia, for one, only puts the email there.
+6. The application deletes the pending login: it is used once.
+
+### Pending login
+
+- It holds the provider, `state`, `nonce`, PKCE verifier, callback URL, start time, whether reauthentication was asked, and the application's optional value. It is a secret.
+- The application chooses where to keep it, but finds it again only through its own cookie, never through the `state` of the callback. A callback link obtained by someone else then cannot complete a sign-in in a victim's browser. Two ways:
+  - server-side, under a random key carried by the cookie (recommended);
+  - sealed into the cookie with authenticated encryption and the application's key.
+- The cookie is named `__Host-<name>` and set with `Secure; HttpOnly; SameSite=Lax; Path=/; Max-Age=600`. `SameSite=Lax` lets the browser send it when the provider redirects back, which is a top-level `GET`.
+- It lives 10 minutes and is used once.
+
+### Reauthentication
+
+Before a sensitive change, the application can send the person back to the provider with `prompt=login` and `max_age=0`. The result is accepted only if the ID token's `auth_time` is no earlier than 60 seconds before the request started. A missing `auth_time` is a refusal. Support depends on the provider. GitHub has no reauthentication: the request is refused before any redirection.
+
+### GitHub
+
+GitHub only offers OAuth2: `{issuer}/login/oauth/authorize` and `{issuer}/login/oauth/access_token`, with `state` and PKCE. After the token request:
+
+- `GET {api}/user` gives the subject: the numeric `id`, since logins can be renamed.
+- `GET {api}/user/emails` gives the primary email and its `verified` flag; it needs the `user:email` scope.
+- `{api}` is `https://api.github.com` for `https://github.com`, and `{issuer}/api/v3` for GitHub Enterprise Server.
+
+## Proxy mode
+
+### Trusted header
+
+- `trusted_networks` lists the proxies allowed to assert an identity, as CIDR networks or single addresses. A `/0` network is refused.
+- The peer is the TCP peer address of the request, never `X-Forwarded-For`. An IPv4-mapped IPv6 address, such as `::ffff:192.0.2.7`, is compared as IPv4.
+- From any other peer, identity headers are ignored. The proxy must remove them from client requests and set them itself, and the application must not be reachable without going through the proxy.
+- From a trusted peer, `user_header` gives the subject. It is refused if it appears more than once, or if its value is empty, longer than 256 bytes, starts or ends with a space, or contains a control character or a comma. When it is absent, there is no identity.
+- `email_header` is optional and follows the same rules. Its email is verified only with `assume_email_verified`.
+
+### Cloudflare Access
+
+- The `Cf-Access-Jwt-Assertion` header carries a JWT signed by Cloudflare. It must appear once.
+- The keys come from `{team_domain}/cdn-cgi/access/certs`. They are cached, and fetched again on an unknown key ID at most once a minute.
+- The token is checked: signature, `iss` equal to the team domain, `aud` containing the application's AUD tag, and `exp`. A token without `sub`, such as a service token, is refused.
+- The email comes from the `email` claim. Access sends no `email_verified`, so the email is verified only with `assume_email_verified`.
+- When the header is absent, there is no identity. When it is present but invalid, the request is refused, with no fallback to another mode.
+- The peer address does not matter: the signature proves the token.
+
+## Local accounts
+
+`auth.local.enabled`, `true` by default, keeps password sign-in, at least for a break-glass account while the provider is down. Password hashing, TOTP and recovery codes will be specified with the library's `local` module.
+
+## Rules for every implementation
+
+- The HTTP client used to reach providers does not follow redirects.
+- Errors and logs contain no secret, token, code or email.
+- Secrets received back, such as `state`, are compared in constant time.
+
+## Out of scope
+
+SAML, LDAP and Kerberos; acting as an identity provider; validating access tokens for an API; calling provider APIs on behalf of the person; RP-initiated logout; SCIM; mapping provider groups to roles. Sessions, account linking, invitations and audit logs belong to each application.
+
+## Applications in other languages
+
+They follow this document: the same settings names and the same checks. An application that relies on an OpenID Connect library, such as Authlib in Python, configures it to match each rule above, and adds the rules it does not cover.
