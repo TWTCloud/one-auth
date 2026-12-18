@@ -17,11 +17,17 @@ members = ["e2e"]
 default-members = ["."]
 
 [dependencies]
+base64 = "0.22"
 chrono = { version = "0.4.38", default-features = false, features = ["clock", "std", "wasmbind"] }
 http = "1.1"
 ipnet = "2.9"
 oauth2 = { version = "5", default-features = false }
-openidconnect = { version = "4.1", default-features = false, features = ["accept-string-booleans"] }
+# Dates written as text are accepted in profile claims, as Auth0 sends `updated_at`; the token's
+# own times are still required to be numbers (`keys::checked_times`).
+openidconnect = { version = "4.1", default-features = false, features = [
+    "accept-rfc3339-timestamps",
+    "accept-string-booleans",
+] }
 serde = { version = "1.0.200", features = ["derive"] }
 serde_json = "1.0.120"
 subtle = "2.6"

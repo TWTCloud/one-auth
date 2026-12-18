@@ -1,19 +1,29 @@
 //! The OpenID Connect side of a sign-in: client, token request, ID token and userinfo.
 
+use std::convert::Infallible;
+
 use chrono::{DateTime, Utc};
-use oauth2::{AsyncHttpClient, AuthType, RequestTokenError, StandardErrorResponse};
+use http::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE};
+use http::{HeaderValue, Method, Request, StatusCode};
+use oauth2::basic::{
+    BasicErrorResponse, BasicRevocationErrorResponse, BasicTokenIntrospectionResponse, BasicTokenType,
+};
+use oauth2::{
+    AsyncHttpClient, AuthType, ExtraTokenFields, RequestTokenError, StandardErrorResponse, StandardRevocableToken,
+};
 use openidconnect::core::{
     CoreAuthDisplay, CoreAuthPrompt, CoreClientAuthMethod, CoreErrorResponseType, CoreGenderClaim, CoreJsonWebKey,
     CoreJweContentEncryptionAlgorithm, CoreJwsSigningAlgorithm, CoreProviderMetadata, CoreRevocableToken,
     CoreRevocationErrorResponse, CoreTokenIntrospectionResponse, CoreTokenType,
 };
 use openidconnect::{
-    AdditionalClaims, AuthorizationCode, ClaimsVerificationError, EmptyExtraTokenFields, EndpointMaybeSet,
+    AccessToken, AdditionalClaims, AuthorizationCode, ClaimsVerificationError, EmptyExtraTokenFields, EndpointMaybeSet,
     EndpointNotSet, EndpointSet, IdTokenFields, Nonce, OAuth2TokenResponse, PkceCodeVerifier, RedirectUrl,
-    StandardTokenResponse, TokenResponse, UserInfoClaims, UserInfoError,
+    StandardTokenResponse, SubjectIdentifier, UserInfoClaims, UserInfoError,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+use url::Url;
 
 use super::Provider;
 use super::callback::error_code;
@@ -60,27 +70,60 @@ pub(super) type Client = openidconnect::Client<
     EndpointMaybeSet,
 >;
 
-/// Authenticates with `client_secret_basic`, or with `client_secret_post` when the provider does
-/// not offer basic.
+/// Builds the authorization request.
 pub(super) fn client(provider: &Provider, metadata: CoreProviderMetadata, redirect_url: RedirectUrl) -> Client {
-    let offers = |method: &CoreClientAuthMethod| {
-        metadata
-            .token_endpoint_auth_methods_supported()
-            .is_none_or(|methods| methods.contains(method))
-    };
-    let auth_type =
-        if !offers(&CoreClientAuthMethod::ClientSecretBasic) && offers(&CoreClientAuthMethod::ClientSecretPost) {
-            AuthType::RequestBody
-        } else {
-            AuthType::BasicAuth
-        };
     Client::from_provider_metadata(
         metadata,
         provider.client_id.clone(),
         Some(provider.client_secret.clone()),
     )
     .set_redirect_uri(redirect_url)
-    .set_auth_type(auth_type)
+}
+
+/// The fields of the token response beyond OAuth2's: the ID token, kept as text so that an ID
+/// token that cannot be read is refused as an invalid ID token, not as an unreadable response.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub(super) struct IdTokenText {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    id_token: Option<String>,
+}
+
+impl ExtraTokenFields for IdTokenText {}
+
+/// An OAuth2 client for the token request, the ID token being verified apart.
+type TokenClient = oauth2::Client<
+    BasicErrorResponse,
+    StandardTokenResponse<IdTokenText, BasicTokenType>,
+    BasicTokenIntrospectionResponse,
+    StandardRevocableToken,
+    BasicRevocationErrorResponse,
+>;
+
+/// `client_secret_basic`, or `client_secret_post` when the provider does not offer basic.
+fn auth_type(metadata: &CoreProviderMetadata) -> AuthType {
+    let offers = |method: &CoreClientAuthMethod| {
+        metadata
+            .token_endpoint_auth_methods_supported()
+            .is_none_or(|methods| methods.contains(method))
+    };
+    if !offers(&CoreClientAuthMethod::ClientSecretBasic) && offers(&CoreClientAuthMethod::ClientSecretPost) {
+        AuthType::RequestBody
+    } else {
+        AuthType::BasicAuth
+    }
+}
+
+/// Refuses what openid-client refuses in a token response that oauth2 reads: an empty access
+/// token, an empty refresh token, and a token type other than `Bearer` or `DPoP`, in any case.
+pub(super) fn check_tokens<T: OAuth2TokenResponse<TokenType = BasicTokenType>>(tokens: &T) -> Result<(), Error> {
+    let token_type = tokens.token_type().as_ref();
+    if tokens.access_token().secret().is_empty()
+        || tokens.refresh_token().is_some_and(|token| token.secret().is_empty())
+        || !(token_type.eq_ignore_ascii_case("bearer") || token_type.eq_ignore_ascii_case("dpop"))
+    {
+        return Err(Error::Unreadable { step: Step::Token });
+    }
+    Ok(())
 }
 
 /// What the callback brings to the token request.
@@ -117,20 +160,28 @@ pub(super) async fn finish<C>(
 where
     C: for<'c> AsyncHttpClient<'c>,
 {
-    let key_set = discovered.keys.current(http).await?;
-    let client = client(
-        provider,
-        discovered.metadata.clone().set_jwks(key_set),
-        exchange.redirect_url,
-    );
-    let tokens = client
+    // Fetched before the code is spent: without keys, the ID token cannot be verified.
+    discovered.keys.current(http).await?;
+    let token_url = discovered
+        .metadata
+        .token_endpoint()
+        .ok_or(Error::Unreadable { step: Step::Discovery })?;
+    let tokens = TokenClient::new(provider.client_id.clone())
+        .set_client_secret(provider.client_secret.clone())
+        .set_token_uri(token_url.clone())
+        .set_redirect_uri(exchange.redirect_url)
+        .set_auth_type(auth_type(&discovered.metadata))
         .exchange_code(AuthorizationCode::new(exchange.code))
-        .map_err(|_| Error::Unreadable { step: Step::Discovery })?
         .set_pkce_verifier(exchange.verifier)
         .request_async(http)
         .await
         .map_err(token_error)?;
-    let id_token = tokens.id_token().ok_or(Error::InvalidIdToken { reason: "missing" })?;
+    check_tokens(&tokens)?;
+    let id_token = tokens
+        .extra_fields()
+        .id_token
+        .as_deref()
+        .ok_or(Error::InvalidIdToken { reason: "missing" })?;
     let claims = keys::verified_claims(
         &discovered.keys,
         http,
@@ -173,13 +224,18 @@ where
     };
     let needs_email = email.is_none() || email_verified.is_none();
     let needs_groups = groups_claim.is_some() && groups.is_none();
-    if (needs_email || needs_groups) && discovered.metadata.userinfo_endpoint().is_some() {
-        let userinfo: UserInfoClaims<OtherClaims, CoreGenderClaim> = client
-            .user_info(tokens.access_token().clone(), Some(claims.subject().clone()))
-            .map_err(|_| Error::Unreadable { step: Step::UserInfo })?
-            .request_async(http)
-            .await
-            .map_err(userinfo_error)?;
+    if (needs_email || needs_groups)
+        && let Some(url) = discovered.metadata.userinfo_endpoint()
+    {
+        let userinfo = userinfo(
+            provider,
+            discovered,
+            http,
+            url.url(),
+            tokens.access_token(),
+            claims.subject(),
+        )
+        .await?;
         if needs_email && let Some(found) = userinfo.email() {
             email = Some(found.as_str().to_owned());
             // An explicit `false` in the ID token stands unless userinfo says otherwise.
@@ -258,20 +314,68 @@ where
     }
 }
 
-fn userinfo_error<RE>(error: UserInfoError<RE>) -> Error
+/// Reads userinfo about `subject`, as JSON or as a signed JWT, which must name the issuer and
+/// this client.
+async fn userinfo<C>(
+    provider: &Provider,
+    discovered: &Discovered,
+    http: &C,
+    url: &Url,
+    access_token: &AccessToken,
+    subject: &SubjectIdentifier,
+) -> Result<UserInfoClaims<OtherClaims, CoreGenderClaim>, Error>
 where
-    RE: std::error::Error + 'static,
+    C: for<'c> AsyncHttpClient<'c>,
 {
-    match error {
-        UserInfoError::ClaimsVerification(ClaimsVerificationError::InvalidSubject(_)) => Error::SubjectMismatch,
-        UserInfoError::Request(error) => Error::Unreachable {
-            step: Step::UserInfo,
-            message: error.to_string(),
-        },
-        UserInfoError::Response(status, _, _) => Error::Status {
-            step: Step::UserInfo,
-            status: status.as_u16(),
-        },
-        _ => Error::Unreadable { step: Step::UserInfo },
+    let unreadable = || Error::Unreadable { step: Step::UserInfo };
+    let mut authorization = HeaderValue::from_str(&format!("Bearer {}", access_token.secret()))
+        .map_err(|_| Error::Unreadable { step: Step::Token })?;
+    authorization.set_sensitive(true);
+    let request = Request::builder()
+        .method(Method::GET)
+        .uri(url.as_str())
+        .header(ACCEPT, HeaderValue::from_static("application/json"))
+        .header(AUTHORIZATION, authorization)
+        .body(Vec::new())
+        .map_err(|_| unreadable())?;
+    let response = http.call(request).await.map_err(|error| Error::Unreachable {
+        step: Step::UserInfo,
+        message: error.to_string(),
+    })?;
+    let status = response.status();
+    let refused = Error::Status {
+        step: Step::UserInfo,
+        status: status.as_u16(),
+    };
+    if status != StatusCode::OK {
+        return Err(refused);
     }
+    // The media type without its parameters, as openidconnect reads it; JSON when absent.
+    let media_type = match response.headers().get(CONTENT_TYPE) {
+        None => Some("application/json".to_owned()),
+        Some(value) => value
+            .to_str()
+            .ok()
+            .map(|value| value.split(';').next().unwrap_or_default().to_lowercase()),
+    };
+    let body = match media_type.as_deref() {
+        Some("application/json") => response.into_body(),
+        Some("application/jwt") => {
+            let token = String::from_utf8(response.into_body()).map_err(|_| unreadable())?;
+            keys::verified_payload(
+                &discovered.keys,
+                http,
+                &token,
+                provider.client_id.as_str(),
+                discovered.issuer.as_str(),
+            )
+            .await?
+            .ok_or_else(unreadable)?
+        }
+        _ => return Err(refused),
+    };
+    UserInfoClaims::from_json::<Infallible>(&body, Some(subject)).map_err(|error| match error {
+        UserInfoError::ClaimsVerification(ClaimsVerificationError::InvalidSubject(_)) => Error::SubjectMismatch,
+        _ => unreadable(),
+    })
 }

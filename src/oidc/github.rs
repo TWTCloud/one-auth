@@ -12,7 +12,7 @@ use serde::de::DeserializeOwned;
 use url::Url;
 
 use super::Provider;
-use super::connect::token_error;
+use super::connect::{check_tokens, token_error};
 use crate::error::{Error, Step};
 use crate::fetch;
 use crate::identity::{Identity, normalize_email};
@@ -123,6 +123,7 @@ impl Github {
             .request_async(http)
             .await
             .map_err(token_error)?;
+        check_tokens(&tokens)?;
         let mut authorization = HeaderValue::from_str(&format!("Bearer {}", tokens.access_token().secret()))
             .map_err(|_| Error::Unreadable { step: Step::Token })?;
         authorization.set_sensitive(true);
