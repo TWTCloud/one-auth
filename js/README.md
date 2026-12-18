@@ -1,6 +1,6 @@
 # one-auth for Node
 
-The [one-auth standard](https://github.com/TWTCloud/one-auth/blob/main/docs/standard.md) for Node back-ends: choosing an identity provider becomes a configuration choice, never a code change. It follows the standard as the Rust crate does at version 0.2.0, with the same settings, the same checks and the same tests.
+The [one-auth standard](https://github.com/TWTCloud/one-auth/blob/main/docs/standard.md) for Node back-ends: choosing an identity provider becomes a configuration choice, never a code change. It follows the standard as the Rust crate does at version 0.3.0, with the same settings and the same checks: both run the same sign-in scenarios, in `parity/scenarios.json`, and reach the same outcomes.
 
 - **OIDC**: sign in through any OpenID Connect provider (Keycloak, Authentik, Authelia, Google, Microsoft Entra ID, GitLab…), plus GitHub, which uses OAuth2.
 - **Proxy**: trust the identity set by a declared reverse proxy, and verify the signed token of Cloudflare Access.

@@ -179,6 +179,8 @@ test('begin_checks_the_provider_and_the_callback_url', async () => {
   await assert.rejects(client.begin('other', CALLBACK), refusal('unknown_provider'));
   await assert.rejects(client.begin('keycloak', 'http://app.example.test/callback'), refusal('invalid_redirect_url'));
   await assert.rejects(client.begin('keycloak', '/login/callback'), refusal('invalid_redirect_url'));
+  await assert.rejects(client.begin('keycloak', `${CALLBACK}?tenant=a`), refusal('invalid_redirect_url'));
+  await assert.rejects(client.begin('keycloak', `${CALLBACK}?`), refusal('invalid_redirect_url'));
   await client.begin('keycloak', 'http://localhost:8787/callback');
 });
 
@@ -282,6 +284,26 @@ test('insecure_endpoint_is_refused', async () => {
     client.begin('keycloak', CALLBACK),
     (error) => error instanceof OneAuthError && error.code === 'insecure_url' && error.step === 'discovery',
   );
+});
+
+test('discovery_reads_only_the_fields_it_uses', async () => {
+  // Fields the package does not use may be missing or invalid, and `null` is an absent field.
+  const document = without(discovery(ISSUER), 'response_types_supported', 'subject_types_supported', 'id_token_signing_alg_values_supported');
+  Object.assign(document, {
+    op_tos_uri: '',
+    userinfo_endpoint: null,
+    token_endpoint_auth_methods_supported: null,
+    authorization_response_iss_parameter_supported: 'true',
+  });
+  const flow = await Flow.start(await providerWith(document));
+  const login = await flow.finishSigned(without(flow.claims(), 'email'));
+  assert.equal(login.identity.email, undefined, 'no userinfo endpoint to ask');
+  assert.equal(flow.http.count(USERINFO), 0);
+  assert.ok(flow.http.last(TOKEN).headers.has('authorization'));
+
+  // A field it uses must have the right type.
+  const http = await providerWith({ ...discovery(ISSUER), token_endpoint_auth_methods_supported: 'client_secret_post' });
+  await assert.rejects((await oidc(http)).begin('keycloak', CALLBACK), (error) => error instanceof OneAuthError && error.code === 'unreadable' && error.step === 'discovery');
 });
 
 test('failed_discovery_is_retried_after_a_minute_only', async () => {
