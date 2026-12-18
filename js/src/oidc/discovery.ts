@@ -1,5 +1,3 @@
-import type { ServerMetadata } from 'openid-client';
-
 import { OneAuthError } from '../error.ts';
 import { getJson, isAcceptable, isLoopback, type Fetch } from '../fetch.ts';
 import { KeyCache } from '../keys.ts';
@@ -7,14 +5,17 @@ import { Attempts } from '../retry.ts';
 
 const MAX_AGE_MS = 24 * 60 * 60 * 1000;
 
-/** A provider's discovery document, checked, with the cache of the keys it names. */
+/** What the package uses of a provider's discovery document, checked, with the cache of the keys it names. */
 export interface Discovered {
   /** The document's `issuer`, which may differ from the configured one by a trailing slash. */
   issuer: string;
-  metadata: ServerMetadata;
+  authorizationEndpoint: string;
+  tokenEndpoint: string;
+  userinfoEndpoint?: string;
+  /** `token_endpoint_auth_methods_supported`, when the document has it. */
+  tokenAuthMethods?: string[];
   /** The provider announces RFC 9207: the callback must name it in `iss`. */
   requiresIssuer: boolean;
-  loopback: boolean;
   keys: KeyCache;
   at: number;
 }
@@ -100,7 +101,7 @@ export class Discovery {
     if (typeof document !== 'object' || document === null || Array.isArray(document)) {
       throw unreadable();
     }
-    const metadata = document as ServerMetadata & Record<string, unknown>;
+    const metadata = document as Record<string, unknown>;
     const issuer = metadata.issuer;
     if (typeof issuer !== 'string') {
       throw unreadable();
@@ -108,30 +109,33 @@ export class Discovery {
     if (!sameIssuer(issuer, this.issuer)) {
       throw new OneAuthError('issuer_mismatch');
     }
-    const endpoint = (value: unknown, required: boolean): URL | undefined => {
-      if (value === undefined && !required) return undefined;
-      const url = typeof value === 'string' ? URL.parse(value) : null;
-      if (url === null) throw unreadable();
-      return url;
+    const endpoint = (value: unknown): string => {
+      if (typeof value !== 'string' || URL.parse(value) === null) throw unreadable();
+      return value;
     };
-    const endpoints = [
-      endpoint(metadata.authorization_endpoint, true),
-      endpoint(metadata.token_endpoint, true),
-      endpoint(metadata.jwks_uri, true),
-      endpoint(metadata.userinfo_endpoint, false),
-    ];
-    if (endpoints.some((url) => url !== undefined && !isAcceptable(url, this.#loopback))) {
+    const authorizationEndpoint = endpoint(metadata.authorization_endpoint);
+    const tokenEndpoint = endpoint(metadata.token_endpoint);
+    const keysUrl = endpoint(metadata.jwks_uri);
+    const userinfoEndpoint = metadata.userinfo_endpoint === undefined ? undefined : endpoint(metadata.userinfo_endpoint);
+    const methods = metadata.token_endpoint_auth_methods_supported;
+    if (methods !== undefined && !(Array.isArray(methods) && methods.every((method) => typeof method === 'string'))) {
+      throw unreadable();
+    }
+    const urls = [authorizationEndpoint, tokenEndpoint, keysUrl, userinfoEndpoint];
+    if (urls.some((url) => url !== undefined && !isAcceptable(new URL(url), this.#loopback))) {
       throw new OneAuthError('insecure_url', { step: 'discovery' });
     }
-    const keysUrl = metadata.jwks_uri as string;
-    return {
+    const discovered: Discovered = {
       issuer,
-      metadata,
+      authorizationEndpoint,
+      tokenEndpoint,
       requiresIssuer: metadata.authorization_response_iss_parameter_supported === true,
-      loopback: this.#loopback,
       keys: previous?.keys.url === keysUrl ? previous.keys : new KeyCache(keysUrl, this.#fetch),
       at: Date.now(),
     };
+    if (userinfoEndpoint !== undefined) discovered.userinfoEndpoint = userinfoEndpoint;
+    if (methods !== undefined) discovered.tokenAuthMethods = methods;
+    return discovered;
   }
 }
 

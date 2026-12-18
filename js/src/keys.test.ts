@@ -89,3 +89,19 @@ test('concurrent_refreshes_share_one_fetch', async () => {
   ]);
   assert.equal(http.count(KEYS_URL), 2);
 });
+
+test('token_without_expiry_is_refused', async () => {
+  const issuer = 'https://sso.example.test';
+  const http = new MockHttp().reply('GET', KEYS_URL, 200, jwks([await signingKey()]));
+  const cache = new KeyCache(KEYS_URL, http.fetch);
+  const expected = { issuer, audience: 'app' };
+  for (const missing of ['exp', 'iat']) {
+    const incomplete = claims(issuer, 'app', 'alice');
+    delete incomplete[missing];
+    await assert.rejects(
+      verifyJwt(await sign(incomplete, await signingKey()), cache, expected, 'invalid_id_token'),
+      (error) => error instanceof OneAuthError && error.reason === 'malformed',
+      missing,
+    );
+  }
+});

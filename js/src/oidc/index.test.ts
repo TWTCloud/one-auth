@@ -1,11 +1,15 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import { rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
+import { inspect } from 'node:util';
 
 import { OneAuthError, type ErrorCode } from '../error.ts';
 import { Secret, type OidcSettings, type ProviderSettings } from '../settings.ts';
-import { jwks, MockHttp, signingKey } from '../testing/index.ts';
-import { discoveryOf, Oidc, type Begin, type BeginOptions } from './index.ts';
+import { claims, forgedKey, jwks, MockHttp, sign, signingKey, unsigned } from '../testing/index.ts';
+import { discoveryOf, Oidc, type Begin, type BeginOptions, type Login, type PendingLogin } from './index.ts';
 
 const ISSUER = 'https://sso.example.test/realms/main';
 const DISCOVERY = 'https://sso.example.test/realms/main/.well-known/openid-configuration';
@@ -16,6 +20,8 @@ const KEYS = 'https://sso.example.test/realms/main/certs';
 const CALLBACK = 'https://app.example.test/login/oidc/keycloak/callback';
 const CLIENT_ID = 'app';
 const SECRET = 'client-s3cret';
+const SUBJECT = '248289761001';
+const GROUPS = ['/Admins/PXE', 'operators'];
 const HOUR = 60 * 60 * 1000;
 
 type Document = Record<string, unknown>;
@@ -80,6 +86,64 @@ class Flow {
   static async create(): Promise<Flow> {
     return Flow.start(await provider());
   }
+
+  /** A sign-in with a provider whose `groups_claim` is `groups`. */
+  static async withGroups(): Promise<Flow> {
+    return Flow.start(await provider(), withGroupsClaim);
+  }
+
+  /** Valid ID token claims for this sign-in, without groups. */
+  claims(): Record<string, unknown> {
+    return { ...claims(ISSUER, CLIENT_ID, SUBJECT), nonce: this.begin.pending.nonce, email_verified: true };
+  }
+
+  userinfoReply(body: Record<string, unknown>): void {
+    this.http.push('GET', USERINFO, 200, 'application/json', JSON.stringify(body));
+  }
+
+  tokenReply(idToken: string | undefined): void {
+    const body: Record<string, unknown> = { access_token: 'access-123', token_type: 'Bearer', expires_in: 300 };
+    if (idToken !== undefined) body.id_token = idToken;
+    this.http.push('POST', TOKEN, 200, 'application/json', JSON.stringify(body));
+  }
+
+  callback(): string {
+    return `state=${this.begin.pending.state}&code=the-code&session_state=ignored`;
+  }
+
+  finishWith(pending: PendingLogin, query: string): Promise<Login> {
+    return this.oidc.finish('keycloak', pending, query);
+  }
+
+  finish(): Promise<Login> {
+    return this.finishWith({ ...this.begin.pending }, this.callback());
+  }
+
+  /** Signs `claims`, answers the token request with it, and finishes. */
+  async finishSigned(claims: Record<string, unknown>): Promise<Login> {
+    this.tokenReply(await sign(claims, await signingKey()));
+    return this.finish();
+  }
+}
+
+function withGroupsClaim(provider: ProviderSettings): void {
+  provider.groupsClaim = 'groups';
+}
+
+function without(claims: Record<string, unknown>, ...names: string[]): Record<string, unknown> {
+  const kept = { ...claims };
+  for (const name of names) delete kept[name];
+  return kept;
+}
+
+async function idTokenRefusal(login: Promise<Login>): Promise<string | undefined> {
+  try {
+    await login;
+  } catch (error) {
+    assert.ok(error instanceof OneAuthError && error.code === 'invalid_id_token', `expected a refused ID token, got ${error}`);
+    return error.reason;
+  }
+  assert.fail('expected a refused ID token');
 }
 
 const refusal = (code: ErrorCode) => (error: unknown) => error instanceof OneAuthError && error.code === code;
@@ -244,4 +308,361 @@ test('discovery_is_cached', async () => {
   const flow = await Flow.create();
   await flow.oidc.begin('keycloak', CALLBACK);
   assert.equal(flow.http.count(DISCOVERY), 1);
+});
+
+test('finishes_a_valid_login', async () => {
+  const flow = await Flow.start(await provider(), undefined, { data: 'invitation-7f3a' });
+  const login = await flow.finishSigned(flow.claims());
+  assert.equal(login.identity.issuer, ISSUER);
+  assert.equal(login.identity.subject, SUBJECT);
+  assert.equal(login.identity.email, 'jane.doe@example.test');
+  assert.ok(login.identity.emailVerified);
+  assert.ok(!login.reauthenticated);
+  assert.equal(login.data, 'invitation-7f3a');
+  assert.deepEqual(login.groups, []);
+  const request = flow.http.last(TOKEN);
+  const form = new URLSearchParams(request.body);
+  assert.equal(form.get('grant_type'), 'authorization_code');
+  assert.equal(form.get('code'), 'the-code');
+  assert.equal(form.get('redirect_uri'), CALLBACK);
+  assert.equal(form.get('code_verifier'), flow.begin.pending.pkce_verifier);
+  assert.ok(!form.has('client_secret'));
+  assert.ok(request.headers.get('authorization')?.startsWith('Basic '));
+  assert.equal(flow.http.count(USERINFO), 0, 'the ID token has the email and its verification');
+});
+
+test('client_secret_post_when_basic_is_not_offered', async () => {
+  const document = { ...discovery(ISSUER), token_endpoint_auth_methods_supported: ['client_secret_post'] };
+  const flow = await Flow.start(await providerWith(document));
+  await flow.finishSigned(flow.claims());
+  const request = flow.http.last(TOKEN);
+  assert.equal(request.headers.get('authorization'), null);
+  assert.ok(request.body.includes(`client_secret=${SECRET}`));
+});
+
+test('pending_login_round_trips_through_json', async () => {
+  const flow = await Flow.create();
+  const pending = JSON.parse(JSON.stringify(flow.begin.pending)) as PendingLogin;
+  flow.tokenReply(await sign(flow.claims(), await signingKey()));
+  await flow.finishWith(pending, flow.callback());
+  for (const printed of [inspect(flow.begin), inspect(flow.begin.pending)]) {
+    assert.ok(!printed.includes(flow.begin.pending.state), printed);
+    assert.ok(!printed.includes(flow.begin.pending.pkce_verifier), printed);
+  }
+});
+
+test('client_secret_is_read_from_a_file', async () => {
+  const path = join(tmpdir(), `one-auth-test-secret-${process.pid}`);
+  await writeFile(path, `${SECRET}\n`);
+  const flow = await Flow.start(await provider(), (entry) => {
+    delete entry.clientSecret;
+    entry.clientSecretFile = path;
+  });
+  await rm(path);
+  await flow.finishSigned(flow.claims());
+  const expected = Buffer.from(`${CLIENT_ID}:${SECRET}`).toString('base64');
+  assert.equal(flow.http.last(TOKEN).headers.get('authorization'), `Basic ${expected}`);
+});
+
+test('wrong_state_is_refused', async () => {
+  const flow = await Flow.create();
+  await assert.rejects(flow.finishWith({ ...flow.begin.pending }, 'state=forged&code=the-code'), refusal('state_mismatch'));
+  assert.equal(flow.http.count(TOKEN), 0, 'the code is never sent');
+});
+
+test('callback_from_another_sign_in_is_refused', async () => {
+  const flow = await Flow.create();
+  const other = await flow.oidc.begin('keycloak', CALLBACK);
+  const theirs = `state=${other.pending.state}&code=their-code`;
+  await assert.rejects(flow.finishWith({ ...flow.begin.pending }, theirs), refusal('state_mismatch'));
+});
+
+test('expired_pending_login_is_refused', async () => {
+  const flow = await Flow.create();
+  const old = { ...flow.begin.pending, started_at: flow.begin.pending.started_at - 11 * 60 };
+  await assert.rejects(flow.finishWith(old, flow.callback()), refusal('login_expired'));
+  const future = { ...flow.begin.pending, started_at: flow.begin.pending.started_at + 5 * 60 };
+  await assert.rejects(flow.finishWith(future, flow.callback()), refusal('login_expired'));
+});
+
+test('malformed_pending_login_is_refused', async () => {
+  const flow = await Flow.create();
+  const pending = flow.begin.pending as unknown as Record<string, unknown>;
+  const finish = (stored: unknown) => flow.oidc.finish('keycloak', stored as PendingLogin, flow.callback());
+  for (const startedAt of ['yesterday', 1.5, null, Number.NaN]) {
+    await assert.rejects(finish({ ...pending, started_at: startedAt }), refusal('login_expired'), String(startedAt));
+  }
+  for (const stored of [null, 'pending', without(pending, 'pkce_verifier'), { ...pending, state: 7 }, { ...pending, data: {} }]) {
+    await assert.rejects(finish(stored), refusal('malformed_callback'), inspect(stored));
+  }
+  assert.equal(flow.http.count(TOKEN), 0);
+});
+
+test('provider_mismatch_is_refused', async () => {
+  const flow = await Flow.create();
+  await assert.rejects(flow.oidc.finish('github', { ...flow.begin.pending }, flow.callback()), refusal('provider_mismatch'));
+});
+
+test('provider_error_is_reported', async () => {
+  const flow = await Flow.create();
+  const query = `error=access_denied&error_description=User+said+no&state=${flow.begin.pending.state}`;
+  await assert.rejects(
+    flow.finishWith({ ...flow.begin.pending }, query),
+    (error) => error instanceof OneAuthError && error.code === 'denied' && error.error === 'access_denied',
+  );
+});
+
+test('iss_parameter_is_required_when_announced', async () => {
+  const document = { ...discovery(ISSUER), authorization_response_iss_parameter_supported: true };
+  const flow = await Flow.start(await providerWith(document));
+  await assert.rejects(flow.finish(), refusal('issuer_mismatch'));
+  assert.equal(flow.http.count(TOKEN), 0);
+  flow.tokenReply(await sign(flow.claims(), await signingKey()));
+  await flow.finishWith({ ...flow.begin.pending }, `${flow.callback()}&iss=${encodeURIComponent(ISSUER)}`);
+});
+
+test('wrong_iss_parameter_is_refused', async () => {
+  const flow = await Flow.create();
+  const evil = `${flow.callback()}&iss=${encodeURIComponent('https://evil.example.test')}`;
+  await assert.rejects(flow.finishWith({ ...flow.begin.pending }, evil), refusal('issuer_mismatch'));
+  flow.tokenReply(await sign(flow.claims(), await signingKey()));
+  await flow.finishWith({ ...flow.begin.pending }, `${flow.callback()}&iss=${encodeURIComponent(ISSUER)}`);
+});
+
+test('refused_code_is_reported', async () => {
+  const flow = await Flow.create();
+  flow.http.push('POST', TOKEN, 400, 'application/json', '{"error":"invalid_grant","error_description":"Code not valid"}');
+  await assert.rejects(
+    flow.finish(),
+    (error) => error instanceof OneAuthError && error.code === 'token_refused' && error.error === 'invalid_grant',
+  );
+});
+
+test('missing_id_token_is_refused', async () => {
+  const flow = await Flow.create();
+  flow.tokenReply(undefined);
+  assert.equal(await idTokenRefusal(flow.finish()), 'missing');
+});
+
+test('wrong_audience_is_refused', async () => {
+  const flow = await Flow.create();
+  const audience = { ...claims(ISSUER, 'another-app', SUBJECT), nonce: flow.begin.pending.nonce };
+  assert.equal(await idTokenRefusal(flow.finishSigned(audience)), 'issued for another audience');
+});
+
+test('foreign_authorized_party_is_refused', async () => {
+  const flow = await Flow.create();
+  assert.equal(await idTokenRefusal(flow.finishSigned({ ...flow.claims(), azp: 'another-app' })), 'issued to another party');
+  const same = await Flow.create();
+  await same.finishSigned({ ...same.claims(), azp: CLIENT_ID });
+});
+
+test('wrong_issuer_in_the_token_is_refused', async () => {
+  const flow = await Flow.create();
+  const evil = { ...claims('https://evil.example.test', CLIENT_ID, SUBJECT), nonce: flow.begin.pending.nonce };
+  assert.equal(await idTokenRefusal(flow.finishSigned(evil)), 'issued by another issuer');
+});
+
+test('token_without_subject_is_refused', async () => {
+  const flow = await Flow.create();
+  const anonymous = { ...claims(ISSUER, CLIENT_ID, ''), nonce: flow.begin.pending.nonce };
+  assert.equal(await idTokenRefusal(flow.finishSigned(anonymous)), 'it has no subject');
+});
+
+test('bad_signature_is_refused', async () => {
+  const flow = await Flow.create();
+  flow.tokenReply(await sign(flow.claims(), await forgedKey()));
+  assert.equal(await idTokenRefusal(flow.finish()), 'bad signature');
+});
+
+test('unsigned_token_is_refused', async () => {
+  const flow = await Flow.create();
+  flow.tokenReply(unsigned(flow.claims()));
+  assert.equal(await idTokenRefusal(flow.finish()), 'unsigned');
+});
+
+test('expired_token_is_refused', async () => {
+  const flow = await Flow.create();
+  const past = Math.floor(Date.now() / 1000) - 3600;
+  assert.equal(await idTokenRefusal(flow.finishSigned({ ...flow.claims(), exp: past, iat: past - 300 })), 'expired');
+});
+
+test('wrong_nonce_is_refused', async () => {
+  const flow = await Flow.create();
+  assert.equal(
+    await idTokenRefusal(flow.finishSigned({ ...flow.claims(), nonce: 'replayed-nonce' })),
+    'the nonce does not match',
+  );
+});
+
+test('email_comes_from_userinfo_when_missing', async () => {
+  const flow = await Flow.create();
+  flow.userinfoReply({ sub: SUBJECT, email: 'Jane@Example.test', email_verified: 'true' });
+  const login = await flow.finishSigned(without(flow.claims(), 'email', 'email_verified'));
+  assert.equal(login.identity.email, 'jane@example.test');
+  assert.ok(login.identity.emailVerified, 'a string "true" is read as true');
+  assert.equal(flow.http.last(USERINFO).headers.get('authorization'), 'Bearer access-123');
+});
+
+test('userinfo_about_another_subject_is_refused', async () => {
+  const flow = await Flow.create();
+  flow.userinfoReply({ sub: 'someone-else', email: 'mallory@example.test', email_verified: true });
+  await assert.rejects(flow.finishSigned(without(flow.claims(), 'email')), refusal('subject_mismatch'));
+});
+
+test('explicit_unverified_email_stands_when_userinfo_is_silent', async () => {
+  const flow = await Flow.start(await provider(), (entry) => {
+    entry.assumeEmailVerified = true;
+  });
+  flow.userinfoReply({ sub: SUBJECT, email: 'jane@example.test' });
+  const { identity } = await flow.finishSigned({ ...without(flow.claims(), 'email'), email_verified: false });
+  assert.equal(identity.email, 'jane@example.test');
+  assert.ok(!identity.emailVerified);
+});
+
+test('assume_email_verified_applies_only_when_absent', async () => {
+  const document = without(discovery(ISSUER), 'userinfo_endpoint');
+  const assuming = (entry: ProviderSettings) => {
+    entry.assumeEmailVerified = true;
+  };
+  let flow = await Flow.start(await providerWith(document), assuming);
+  assert.ok((await flow.finishSigned(without(flow.claims(), 'email_verified'))).identity.emailVerified);
+
+  flow = await Flow.start(await providerWith(document), assuming);
+  assert.ok(!(await flow.finishSigned({ ...flow.claims(), email_verified: false })).identity.emailVerified);
+
+  flow = await Flow.start(await providerWith(document));
+  assert.ok(!(await flow.finishSigned(without(flow.claims(), 'email_verified'))).identity.emailVerified);
+});
+
+test('groups_are_read_only_when_asked_for', async () => {
+  // Without `groups_claim`, groups in any shape are ignored, and userinfo is not read for them.
+  const ignored = [{ groups: GROUPS }, { groups: 'admins' }, { groups: ['admins', 7] }, { _claim_names: { groups: 'src1' } }];
+  for (const extra of ignored) {
+    const flow = await Flow.create();
+    const login = await flow.finishSigned({ ...flow.claims(), ...extra });
+    assert.deepEqual(login.groups, [], inspect(extra));
+    assert.equal(flow.http.count(USERINFO), 0, inspect(extra));
+  }
+});
+
+test('groups_come_from_the_id_token_as_sent', async () => {
+  const flow = await Flow.withGroups();
+  const login = await flow.finishSigned({ ...flow.claims(), groups: GROUPS });
+  assert.deepEqual(login.groups, GROUPS, 'same case, same order');
+  assert.equal(flow.http.count(USERINFO), 0);
+});
+
+test('groups_are_passed_on_untouched', async () => {
+  // Neither deduplicated, sorted, lowercased nor trimmed: the application decides what matches.
+  const sent = ['/equipe/pxe', '/Equipe/pxe', '/equipe/pxe', ' ops '];
+  let flow = await Flow.withGroups();
+  assert.deepEqual((await flow.finishSigned({ ...flow.claims(), groups: sent })).groups, sent);
+
+  flow = await Flow.withGroups();
+  flow.userinfoReply({ sub: SUBJECT, groups: sent });
+  assert.deepEqual((await flow.finishSigned(flow.claims())).groups, sent);
+});
+
+test('groups_come_from_userinfo_when_the_id_token_has_none', async () => {
+  const flow = await Flow.withGroups();
+  flow.userinfoReply({ sub: SUBJECT, email: 'other@example.test', groups: ['operators'] });
+  const login = await flow.finishSigned(flow.claims());
+  assert.deepEqual(login.groups, ['operators']);
+  assert.equal(login.identity.email, 'jane.doe@example.test', "the ID token's email stands: it came with its verification");
+  assert.equal(flow.http.last(USERINFO).headers.get('authorization'), 'Bearer access-123');
+});
+
+test('groups_claim_is_a_setting', async () => {
+  const roles = (entry: ProviderSettings) => {
+    entry.groupsClaim = 'roles';
+  };
+  let flow = await Flow.start(await provider(), roles);
+  assert.deepEqual((await flow.finishSigned({ ...flow.claims(), roles: ['pxe-admin'], groups: ['ignored'] })).groups, ['pxe-admin']);
+  assert.equal(flow.http.count(USERINFO), 0);
+
+  flow = await Flow.start(await provider(), roles);
+  flow.userinfoReply({ sub: SUBJECT, roles: ['pxe-operator'] });
+  assert.deepEqual((await flow.finishSigned({ ...flow.claims(), groups: ['ignored'] })).groups, ['pxe-operator']);
+});
+
+test('no_groups_claim_means_no_groups', async () => {
+  // Set, but absent from the ID token and from userinfo: no groups, and no error.
+  let flow = await Flow.withGroups();
+  flow.userinfoReply({ sub: SUBJECT });
+  assert.deepEqual((await flow.finishSigned(flow.claims())).groups, []);
+  assert.equal(flow.http.count(USERINFO), 1);
+
+  // A null claim is an absent one.
+  flow = await Flow.withGroups();
+  flow.userinfoReply({ sub: SUBJECT, groups: ['operators'] });
+  assert.deepEqual((await flow.finishSigned({ ...flow.claims(), groups: null })).groups, ['operators']);
+
+  // An empty list is an answer: userinfo is not asked.
+  flow = await Flow.withGroups();
+  assert.deepEqual((await flow.finishSigned({ ...flow.claims(), groups: [] })).groups, []);
+  assert.equal(flow.http.count(USERINFO), 0);
+
+  flow = await Flow.start(await providerWith(without(discovery(ISSUER), 'userinfo_endpoint')), withGroupsClaim);
+  assert.deepEqual((await flow.finishSigned(flow.claims())).groups, []);
+});
+
+test('groups_that_are_not_a_list_of_strings_are_refused', async () => {
+  for (const groups of ['admins', ['admins', 7], ['admins', null], { admins: true }, true]) {
+    const flow = await Flow.withGroups();
+    await assert.rejects(flow.finishSigned({ ...flow.claims(), groups }), refusal('invalid_groups'), inspect(groups));
+  }
+  const flow = await Flow.withGroups();
+  flow.userinfoReply({ sub: SUBJECT, groups: 'admins' });
+  await assert.rejects(flow.finishSigned(flow.claims()), refusal('invalid_groups'));
+});
+
+test('distributed_groups_are_refused', async () => {
+  // Entra ID above 200 groups: the claim moves to Microsoft Graph, which the package does not call.
+  let flow = await Flow.withGroups();
+  const overage = {
+    ...flow.claims(),
+    _claim_names: { groups: 'src1' },
+    _claim_sources: { src1: { endpoint: 'https://graph.example.test/v1.0/users/1/getMemberObjects' } },
+  };
+  await assert.rejects(flow.finishSigned(overage), refusal('invalid_groups'));
+  assert.equal(flow.http.count(USERINFO), 0);
+
+  flow = await Flow.withGroups();
+  flow.userinfoReply({ sub: SUBJECT });
+  assert.deepEqual((await flow.finishSigned({ ...flow.claims(), _claim_names: { address: 'src1' } })).groups, []);
+});
+
+const now = () => Math.floor(Date.now() / 1000);
+
+test('reauthentication_adds_prompt_and_max_age', async () => {
+  const flow = await Flow.start(await provider(), undefined, { reauthenticate: SUBJECT });
+  const parameters = query(flow.begin.authorizationUrl);
+  assert.equal(parameters.prompt, 'login');
+  assert.equal(parameters.max_age, '60');
+  const login = await flow.finishSigned({ ...flow.claims(), auth_time: now() });
+  assert.ok(login.reauthenticated);
+  assert.notEqual(login.authTime, undefined);
+});
+
+test('reauthentication_of_another_person_is_refused', async () => {
+  const flow = await Flow.start(await provider(), undefined, { reauthenticate: 'the-signed-in-person' });
+  await assert.rejects(flow.finishSigned({ ...flow.claims(), auth_time: now() }), refusal('wrong_account'));
+});
+
+test('reauthentication_without_auth_time_is_refused', async () => {
+  const flow = await Flow.start(await provider(), undefined, { reauthenticate: SUBJECT });
+  await assert.rejects(flow.finishSigned(flow.claims()), refusal('reauthentication_not_proven'));
+});
+
+test('old_auth_time_is_refused', async () => {
+  const flow = await Flow.start(await provider(), undefined, { reauthenticate: SUBJECT });
+  await assert.rejects(flow.finishSigned({ ...flow.claims(), auth_time: now() - 5 * 60 }), refusal('reauthentication_not_proven'));
+});
+
+test('tolerates_a_missing_trailing_slash', async () => {
+  const issuer = 'https://sso.example.test/realms/main/';
+  const flow = await Flow.start(await providerWith(discovery(issuer)));
+  const login = await flow.finishSigned({ ...claims(issuer, CLIENT_ID, SUBJECT), nonce: flow.begin.pending.nonce, email_verified: true });
+  assert.equal(login.identity.issuer, issuer);
 });

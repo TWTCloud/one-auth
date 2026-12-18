@@ -8,7 +8,14 @@
     "url": "git+https://github.com/TWTCloud/one-auth.git",
     "directory": "js"
   },
-  "keywords": ["oidc", "openid-connect", "oauth2", "authentication", "cloudflare-access", "github"],
+  "keywords": [
+    "oidc",
+    "openid-connect",
+    "oauth2",
+    "authentication",
+    "cloudflare-access",
+    "github"
+  ],
   "type": "module",
   "engines": {
     "node": ">=24"
@@ -23,7 +30,9 @@
       "default": "./dist/testing/index.js"
     }
   },
-  "files": ["dist"],
+  "files": [
+    "dist"
+  ],
   "scripts": {
     "test": "node --test \"src/**/*.test.ts\"",
     "test:e2e": "node --test \"e2e/**/*.test.ts\"",
@@ -32,8 +41,7 @@
     "prepack": "npm run build"
   },
   "dependencies": {
-    "jose": "^6.3.1",
-    "openid-client": "^6.9.1"
+    "jose": "^6.3.1"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",

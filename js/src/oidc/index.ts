@@ -1,16 +1,20 @@
+import { createHash, randomBytes } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 
-import * as client from 'openid-client';
-
 import { OneAuthError } from '../error.ts';
-import { guardedFetch, isAcceptable, type Fetch } from '../fetch.ts';
+import { isAcceptable, type Fetch } from '../fetch.ts';
 import type { Identity } from '../identity.ts';
 import type { OidcSettings, ProviderSettings } from '../settings.ts';
-import { Discovery, type Discovered } from './discovery.ts';
+import { checkIssuer, parseCallback } from './callback.ts';
+import { finishOidc, isObject, type Verified } from './connect.ts';
+import { Discovery } from './discovery.ts';
 import { Github } from './github.ts';
 
 const MAX_NAME_LENGTH = 32;
 const REAUTHENTICATION_MAX_AGE_S = 60;
+const LIFETIME_S = 10 * 60;
+const CLOCK_SKEW_S = 60;
+const INSPECT = Symbol.for('nodejs.util.inspect.custom');
 
 export interface ProviderInfo {
   name: string;
@@ -117,30 +121,29 @@ export class Oidc {
   async begin(provider: string, redirectUrl: string, options: BeginOptions = {}): Promise<Begin> {
     const chosen = this.#provider(provider);
     checkedRedirectUrl(redirectUrl);
-    const state = client.randomState();
-    const verifier = client.randomPKCECodeVerifier();
-    const challenge = await client.calculatePKCECodeChallenge(verifier);
-    let authorizationUrl: string;
+    const state = randomToken();
+    const verifier = randomToken();
+    let url: URL;
     let nonce: string | undefined;
     if (chosen.protocol.kind === 'oidc') {
       const discovered = await chosen.protocol.discovery.get();
-      nonce = client.randomNonce();
-      const parameters: Record<string, string> = {
-        redirect_uri: redirectUrl,
-        scope: ['openid', ...chosen.scopes].join(' '),
-        state,
-        nonce,
-        code_challenge: challenge,
-        code_challenge_method: 'S256',
-      };
+      nonce = randomToken();
+      url = new URL(discovered.authorizationEndpoint);
+      url.searchParams.set('scope', ['openid', ...chosen.scopes].join(' '));
+      url.searchParams.set('nonce', nonce);
       if (options.reauthenticate !== undefined) {
-        parameters.prompt = 'login';
-        parameters.max_age = String(REAUTHENTICATION_MAX_AGE_S);
+        url.searchParams.set('prompt', 'login');
+        url.searchParams.set('max_age', String(REAUTHENTICATION_MAX_AGE_S));
       }
-      authorizationUrl = client.buildAuthorizationUrl(configuration(chosen, discovered), parameters).href;
     } else {
       throw new Error('GitHub sign-in comes with task 7');
     }
+    url.searchParams.set('response_type', 'code');
+    url.searchParams.set('client_id', chosen.clientId);
+    url.searchParams.set('redirect_uri', redirectUrl);
+    url.searchParams.set('state', state);
+    url.searchParams.set('code_challenge', createHash('sha256').update(verifier).digest('base64url'));
+    url.searchParams.set('code_challenge_method', 'S256');
     const pending: PendingLogin = {
       provider: chosen.name,
       state,
@@ -151,7 +154,53 @@ export class Oidc {
     if (nonce !== undefined) pending.nonce = nonce;
     if (options.reauthenticate !== undefined) pending.reauthenticate = options.reauthenticate;
     if (options.data !== undefined) pending.data = options.data;
-    return { authorizationUrl, pending };
+    hiddenWhenInspected(pending, () => `PendingLogin { provider: '${pending.provider}', started_at: ${pending.started_at}, .. }`);
+    return hiddenWhenInspected({ authorizationUrl: url.href, pending }, () => `Begin { provider: '${pending.provider}', .. }`);
+  }
+
+  /**
+   * Finishes a sign-in with the query string of the callback, with or without its `?`. `pending`
+   * is the one `begin` gave, as stored: call this once per pending login, and delete it first.
+   */
+  async finish(provider: string, pending: PendingLogin, callbackQuery: string): Promise<Login> {
+    const stored = checkedPendingLogin(pending);
+    if (provider !== stored.provider) {
+      throw new OneAuthError('provider_mismatch');
+    }
+    const chosen = this.#provider(provider);
+    const startedAt = checkedAge(stored.started_at);
+    const callback = parseCallback(callbackQuery, stored.state);
+    checkedRedirectUrl(stored.redirect_url);
+    let verified: Verified;
+    if (chosen.protocol.kind === 'oidc') {
+      const discovered = await chosen.protocol.discovery.get();
+      checkIssuer(callback, discovered.issuer, discovered.requiresIssuer);
+      if (stored.nonce === undefined) {
+        throw new OneAuthError('invalid_id_token', { reason: 'the pending login has no nonce' });
+      }
+      verified = await finishOidc(chosen, discovered, {
+        code: callback.code,
+        verifier: stored.pkce_verifier,
+        redirectUrl: stored.redirect_url,
+        nonce: stored.nonce,
+        ...(stored.reauthenticate !== undefined && {
+          reauthentication: { subject: stored.reauthenticate, since: startedAt },
+        }),
+      });
+    } else {
+      if (stored.reauthenticate !== undefined) {
+        throw new OneAuthError('reauthentication_unsupported');
+      }
+      throw new Error('GitHub sign-in comes with task 7');
+    }
+    const login: Login = {
+      identity: verified.identity,
+      reauthenticated: stored.reauthenticate !== undefined,
+      groups: verified.groups,
+    };
+    if (verified.authTime !== undefined) login.authTime = verified.authTime;
+    if (stored.data !== undefined) login.data = stored.data;
+    return login;
   }
 
   #provider(name: string): Provider {
@@ -235,24 +284,6 @@ async function createProvider(entry: ProviderSettings, fetch: Fetch): Promise<Pr
   };
 }
 
-/** The openid-client configuration of an OpenID Connect provider, from its checked discovery. */
-export function configuration(provider: Provider, discovered: Discovered): client.Configuration {
-  const methods = discovered.metadata.token_endpoint_auth_methods_supported;
-  const offers = (method: string) => methods === undefined || methods.includes(method);
-  const authentication =
-    !offers('client_secret_basic') && offers('client_secret_post')
-      ? client.ClientSecretPost(provider.clientSecret)
-      : client.ClientSecretBasic(provider.clientSecret);
-  const config = new client.Configuration(discovered.metadata, provider.clientId, undefined, authentication);
-  const userinfo = discovered.metadata.userinfo_endpoint;
-  config[client.customFetch] = (url, options) =>
-    guardedFetch(provider.fetch, url === userinfo ? 'userinfo' : 'token')(url, options as RequestInit);
-  if (discovered.loopback) {
-    client.allowInsecureRequests(config);
-  }
-  return config;
-}
-
 function isValidName(name: string): boolean {
   return name.length <= MAX_NAME_LENGTH && /^[a-z0-9][a-z0-9-]*$/.test(name);
 }
@@ -263,4 +294,50 @@ function checkedRedirectUrl(redirectUrl: string): URL {
     throw new OneAuthError('invalid_redirect_url');
   }
   return url;
+}
+
+const REQUIRED_TEXTS = ['provider', 'state', 'pkce_verifier', 'redirect_url'] as const;
+const OPTIONAL_TEXTS = ['nonce', 'reauthenticate', 'data'] as const;
+
+/**
+ * A pending login comes back from storage, where it may have been damaged: anything but the
+ * shape `begin` gave is refused with an error of the package, never a `TypeError`. `null` stands
+ * for an absent optional value, as the crate reads it.
+ */
+function checkedPendingLogin(pending: unknown): PendingLogin {
+  if (!isObject(pending) || REQUIRED_TEXTS.some((key) => typeof pending[key] !== 'string')) {
+    throw new OneAuthError('malformed_callback');
+  }
+  const checked: Record<string, unknown> = {};
+  for (const key of REQUIRED_TEXTS) checked[key] = pending[key];
+  for (const key of OPTIONAL_TEXTS) {
+    const value = pending[key];
+    if (value === undefined || value === null) continue;
+    if (typeof value !== 'string') throw new OneAuthError('malformed_callback');
+    checked[key] = value;
+  }
+  if (!Number.isSafeInteger(pending.started_at)) {
+    throw new OneAuthError('login_expired');
+  }
+  checked.started_at = pending.started_at;
+  return checked as unknown as PendingLogin;
+}
+
+/** Returns when the sign-in started, in seconds, if that was less than 10 minutes ago. */
+function checkedAge(startedAt: number): number {
+  const now = Date.now() / 1000;
+  if (now - startedAt > LIFETIME_S || startedAt - now > CLOCK_SKEW_S) {
+    throw new OneAuthError('login_expired');
+  }
+  return startedAt;
+}
+
+function randomToken(): string {
+  return randomBytes(32).toString('base64url');
+}
+
+/** Keeps the state and the PKCE verifier out of logs: `util.inspect` shows only `shown()`. */
+function hiddenWhenInspected<T extends object>(value: T, shown: () => string): T {
+  Object.defineProperty(value, INSPECT, { value: shown, enumerable: false });
+  return value;
 }

@@ -127,6 +127,7 @@ export async function verifyJwt(
       algorithms: [...ALLOWED_ALGORITHMS],
       issuer: expected.issuer,
       clockTolerance: CLOCK_SKEW_S,
+      requiredClaims: ['exp', 'iat'],
     });
   let payload: JWTPayload;
   try {
