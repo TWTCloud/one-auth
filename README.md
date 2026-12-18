@@ -2,17 +2,87 @@
 
 One authentication standard for Rust web applications: choosing an identity provider becomes a configuration choice, never a code change.
 
-> **Status: in development, not yet published.** The settings and the `oidc` and `proxy` modules are implemented; the Keycloak end-to-end test and the provider guides come next. The standard is written down in [docs/standard.md](docs/standard.md); the scope and the decisions are in [#1](https://github.com/TWTCloud/one-auth/issues/1).
+> **Status: 0.1, not yet published on crates.io.** The standard is written down in [docs/standard.md](docs/standard.md); the scope and the decisions are in [#1](https://github.com/TWTCloud/one-auth/issues/1).
 
 ## Three modes, the same settings in every application
 
-- **OIDC**: sign in through any OpenID Connect provider (Authentik, Keycloak, Authelia, Cloudflare Access, Google, Microsoft Entra ID, GitLab…), plus GitHub, which uses OAuth2.
+- **OIDC**: sign in through any OpenID Connect provider (Keycloak, Authentik, Authelia, Cloudflare Access, Google, Microsoft Entra ID, GitLab…), plus GitHub, which uses OAuth2.
 - **Proxy**: trust the identity set by a declared reverse proxy (Authelia, Authentik, oauth2-proxy), and verify the signed token of Cloudflare Access.
-- **Local accounts**: password and TOTP, for installs without an identity provider and as a break-glass account (later).
+- **Local accounts**: password and TOTP, for installs without an identity provider and as a break-glass account. The settings switch exists; the module comes later.
 
-The library returns a verified identity: issuer, subject, email, and whether the email is verified. Accounts, sessions and storage stay in the application. It does not depend on a web framework or on a specific async runtime, and targets Cloudflare Workers too.
+The library returns a verified identity: issuer, subject, email, and whether the email is verified. Accounts, sessions and storage stay in the application. It depends on no web framework and no async runtime, and builds for Cloudflare Workers (`wasm32-unknown-unknown`).
 
 Built on [`openidconnect`](https://crates.io/crates/openidconnect) and [`oauth2`](https://crates.io/crates/oauth2).
+
+## Settings
+
+The same names in every application, in a settings file under `auth` or as `AUTH_*` environment variables:
+
+```sh
+AUTH_OIDC_PROVIDERS=keycloak,github
+AUTH_OIDC_KEYCLOAK_ISSUER=https://sso.example.com/realms/main
+AUTH_OIDC_KEYCLOAK_CLIENT_ID=my-app
+AUTH_OIDC_KEYCLOAK_CLIENT_SECRET_FILE=/run/secrets/keycloak-client-secret
+AUTH_OIDC_GITHUB_KIND=github
+AUTH_OIDC_GITHUB_CLIENT_ID=Ov23liExampleClientId
+AUTH_OIDC_GITHUB_CLIENT_SECRET_FILE=/run/secrets/github-client-secret
+AUTH_PROXY_TRUSTED_NETWORKS=192.0.2.7/32
+AUTH_PROXY_USER_HEADER=Remote-User
+AUTH_LOCAL_ENABLED=true
+```
+
+The full table, and what each mode checks, is in [docs/standard.md](docs/standard.md). Settings for each provider are in [docs/providers.md](docs/providers.md).
+
+## Usage
+
+Read the settings and build the modes once, when the application starts:
+
+```rust
+use one_auth::AuthSettings;
+use one_auth::oidc::{BeginOptions, Oidc, PendingLogin};
+use one_auth::proxy::Proxy;
+
+let settings = AuthSettings::from_env()?; // or deserialize the `auth` block of a settings file
+let oidc = Oidc::new(&settings.oidc)?;    // reads the secret files, checks every setting
+let proxy = Proxy::new(&settings.proxy)?;
+```
+
+**OIDC.** The sign-in link (`GET /login/oidc/{provider}`) starts the round trip; the callback (`GET /login/oidc/{provider}/callback`) finishes it:
+
+```rust
+// Sign-in link: one per entry of `oidc.providers()`, which gives names and button labels.
+let begin = oidc.begin(&http, provider, &callback_url, BeginOptions::default()).await?;
+// Keep `begin.pending` where only this browser's `__Host-` cookie finds it
+// (`Secure; HttpOnly; SameSite=Lax; Path=/; Max-Age=600`), then redirect to
+// `begin.authorization_url`.
+
+// Callback: find the pending login through the cookie (never through `state`), delete it,
+// and finish with the query string.
+let login = oidc.finish(&http, provider, pending, query).await?;
+// Link `(login.identity.issuer, login.identity.subject)` to an account, then open a session.
+```
+
+`BeginOptions` carries a value through the round trip, such as an invitation token. Before a sensitive change, `BeginOptions::reauthenticate`, given the subject of the person signed in, asks the provider to authenticate them again; `login.reauthenticated` then proves it, and anyone else is refused. Support depends on the provider: see [docs/providers.md](docs/providers.md#reauthentication).
+
+**Proxy.** On every request, with the TCP peer address, never `X-Forwarded-For`:
+
+```rust
+if let Some(identity) = proxy.authenticate(&http, peer, &headers).await? {
+    // Find the account linked to (identity.issuer, identity.subject).
+}
+```
+
+**HTTP client.** Requests to providers go through a client the application provides, as `oauth2`'s `AsyncHttpClient` (re-exported). It must not follow redirections. With `oauth2 = { version = "5", features = ["reqwest"] }`, a `reqwest::Client` (0.12) built with `.redirect(reqwest::redirect::Policy::none())` is one; any other client fits in a closure `Fn(HttpRequest) -> impl Future<Output = Result<HttpResponse, E>>`.
+
+**Errors** never contain a secret, a token, an authorization code or an email address, and the library logs nothing: an `Error` can be logged as it is.
+
+## Tests
+
+`cargo test` runs the unit tests, against a mock provider that signs tokens with a test key: forged, unsigned, expired, foreign or replayed tokens and callbacks are refused. CI also signs in against a real Keycloak (`e2e/`), and checks formatting, lints, the minimum supported Rust version, the `wasm32-unknown-unknown` build and the dependencies (`cargo deny`).
+
+## Minimum supported Rust version
+
+Rust 1.95. It is raised only in a minor version, and never above the oldest toolchain of an application that uses the library.
 
 ## License
 
