@@ -1,0 +1,140 @@
+import type { ServerMetadata } from 'openid-client';
+
+import { OneAuthError } from '../error.ts';
+import { getJson, isAcceptable, isLoopback, type Fetch } from '../fetch.ts';
+import { KeyCache } from '../keys.ts';
+import { Attempts } from '../retry.ts';
+
+const MAX_AGE_MS = 24 * 60 * 60 * 1000;
+
+/** A provider's discovery document, checked, with the cache of the keys it names. */
+export interface Discovered {
+  /** The document's `issuer`, which may differ from the configured one by a trailing slash. */
+  issuer: string;
+  metadata: ServerMetadata;
+  /** The provider announces RFC 9207: the callback must name it in `iss`. */
+  requiresIssuer: boolean;
+  loopback: boolean;
+  keys: KeyCache;
+  at: number;
+}
+
+/**
+ * Reads `{issuer}/.well-known/openid-configuration`, keeps it for a day, and keeps the last good
+ * document serving while the provider fails. Concurrent callers share a fetch in flight.
+ */
+export class Discovery {
+  readonly issuer: string;
+  readonly #loopback: boolean;
+  readonly #fetch: Fetch;
+  readonly #attempts = new Attempts();
+  #discovered: Discovered | undefined;
+  #inFlight: Promise<Discovered> | undefined;
+
+  constructor(issuer: string, setting: string, fetch: Fetch) {
+    const trimmed = issuer.trim();
+    const url = URL.parse(trimmed);
+    if (
+      url === null ||
+      !isAcceptable(url, true) ||
+      url.username !== '' ||
+      url.password !== '' ||
+      url.search !== '' ||
+      url.hash !== '' ||
+      trimmed.includes('?') ||
+      trimmed.includes('#')
+    ) {
+      throw new OneAuthError('settings', { setting, problem: 'must be an HTTPS URL' });
+    }
+    this.issuer = trimmed;
+    this.#loopback = isLoopback(url);
+    this.#fetch = fetch;
+  }
+
+  async get(): Promise<Discovered> {
+    const now = Date.now();
+    const stale = this.#discovered;
+    if (stale !== undefined) {
+      if (now - stale.at < MAX_AGE_MS || this.#inFlight !== undefined || !this.#attempts.startRefresh(now)) {
+        return stale;
+      }
+      return this.#load(now, stale).catch(() => stale);
+    }
+    if (this.#inFlight !== undefined) {
+      return this.#inFlight;
+    }
+    this.#attempts.startFirst(now, 'discovery');
+    return this.#load(now, undefined);
+  }
+
+  /** Pretends the document was read, and every attempt made, `ms` earlier. For tests. */
+  backdate(ms: number): void {
+    if (this.#discovered !== undefined) this.#discovered.at -= ms;
+    this.#attempts.backdate(ms);
+  }
+
+  #load(now: number, previous: Discovered | undefined): Promise<Discovered> {
+    this.#inFlight = this.#read(previous)
+      .then(
+        (discovered) => {
+          this.#discovered = discovered;
+          return discovered;
+        },
+        (error: unknown) => {
+          this.#attempts.failed(now);
+          throw error;
+        },
+      )
+      .finally(() => {
+        this.#inFlight = undefined;
+      });
+    return this.#inFlight;
+  }
+
+  async #read(previous: Discovered | undefined): Promise<Discovered> {
+    const unreadable = () => new OneAuthError('unreadable', { step: 'discovery' });
+    const base = this.issuer.endsWith('/') ? this.issuer : `${this.issuer}/`;
+    const document = await getJson(this.#fetch, 'discovery', `${base}.well-known/openid-configuration`, {
+      accept: 'application/json',
+    });
+    if (typeof document !== 'object' || document === null || Array.isArray(document)) {
+      throw unreadable();
+    }
+    const metadata = document as ServerMetadata & Record<string, unknown>;
+    const issuer = metadata.issuer;
+    if (typeof issuer !== 'string') {
+      throw unreadable();
+    }
+    if (!sameIssuer(issuer, this.issuer)) {
+      throw new OneAuthError('issuer_mismatch');
+    }
+    const endpoint = (value: unknown, required: boolean): URL | undefined => {
+      if (value === undefined && !required) return undefined;
+      const url = typeof value === 'string' ? URL.parse(value) : null;
+      if (url === null) throw unreadable();
+      return url;
+    };
+    const endpoints = [
+      endpoint(metadata.authorization_endpoint, true),
+      endpoint(metadata.token_endpoint, true),
+      endpoint(metadata.jwks_uri, true),
+      endpoint(metadata.userinfo_endpoint, false),
+    ];
+    if (endpoints.some((url) => url !== undefined && !isAcceptable(url, this.#loopback))) {
+      throw new OneAuthError('insecure_url', { step: 'discovery' });
+    }
+    const keysUrl = metadata.jwks_uri as string;
+    return {
+      issuer,
+      metadata,
+      requiresIssuer: metadata.authorization_response_iss_parameter_supported === true,
+      loopback: this.#loopback,
+      keys: previous?.keys.url === keysUrl ? previous.keys : new KeyCache(keysUrl, this.#fetch),
+      at: Date.now(),
+    };
+  }
+}
+
+export function sameIssuer(discovered: string, configured: string): boolean {
+  return discovered === configured || discovered === `${configured}/` || configured === `${discovered}/`;
+}
