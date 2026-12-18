@@ -19,6 +19,7 @@ mod identity;
 mod keys;
 pub mod oidc;
 pub mod proxy;
+mod retry;
 pub mod settings;
 #[cfg(test)]
 mod test_support;

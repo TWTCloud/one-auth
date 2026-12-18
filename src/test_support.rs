@@ -112,6 +112,12 @@ impl MockHttp {
         self
     }
 
+    /// Replaces every reply to `method url`.
+    pub(crate) fn set(&self, method: Method, url: &str, status: u16, body: &str) {
+        self.replies.lock().unwrap().remove(&(method.clone(), url.to_owned()));
+        self.push(method, url, status, "application/json", body);
+    }
+
     /// Adds a reply to a mock already in use.
     pub(crate) fn push(&self, method: Method, url: &str, status: u16, content_type: &'static str, body: &str) {
         self.replies
