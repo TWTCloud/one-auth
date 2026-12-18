@@ -12,7 +12,7 @@ The standard is written down in [docs/standard.md](docs/standard.md); the scope 
 - **Proxy**: trust the identity set by a declared reverse proxy (Authelia, Authentik, oauth2-proxy), and verify the signed token of Cloudflare Access.
 - **Local accounts**: password and TOTP, for installs without an identity provider and as a break-glass account. The settings switch exists; the module comes later.
 
-The library returns a verified identity: issuer, subject, email, and whether the email is verified. Accounts, sessions and storage stay in the application. It depends on no web framework and no async runtime, and builds for Cloudflare Workers (`wasm32-unknown-unknown`).
+The library returns a verified identity: issuer, subject, email, and whether the email is verified. An OIDC sign-in also passes on the person's groups, as the provider sends them; granting rights from them stays in the application, as do accounts, sessions and storage. It depends on no web framework and no async runtime, and builds for Cloudflare Workers (`wasm32-unknown-unknown`).
 
 Built on [`openidconnect`](https://crates.io/crates/openidconnect) and [`oauth2`](https://crates.io/crates/oauth2).
 
@@ -69,8 +69,11 @@ let begin = oidc.begin(&http, provider, &callback_url, BeginOptions::default()).
 // Callback: find the pending login through the cookie (never through `state`), delete it,
 // and finish with the query string.
 let login = oidc.finish(&http, provider, pending, query).await?;
-// Link `(login.identity.issuer, login.identity.subject)` to an account, then open a session.
+// Link `(login.identity.issuer, login.identity.subject)` to an account, grant rights from
+// `login.groups` if the application uses them, then open a session.
 ```
+
+`login.groups` holds the provider's groups, unchanged: the claim that `groups_claim` names (`groups` by default), from the ID token or else from userinfo. A claim that is not a list of strings refuses the sign-in. How each provider sends them is in [docs/providers.md](docs/providers.md#groups).
 
 `BeginOptions` carries a value through the round trip, such as an invitation token. Before a sensitive change, `BeginOptions::reauthenticate`, given the subject of the person signed in, asks the provider to authenticate them again; `login.reauthenticated` then proves it, and anyone else is refused. Support depends on the provider: see [docs/providers.md](docs/providers.md#reauthentication).
 

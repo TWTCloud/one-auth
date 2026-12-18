@@ -2,10 +2,11 @@ use std::collections::HashMap;
 
 use chrono::{TimeDelta, Utc};
 use http::Method;
-use openidconnect::core::CoreIdTokenClaims;
-use openidconnect::{Nonce, PkceCodeChallenge, PkceCodeVerifier};
+use openidconnect::core::{CoreGenderClaim, CoreIdTokenClaims};
+use openidconnect::{AdditionalClaims, IdTokenClaims, Nonce, PkceCodeChallenge, PkceCodeVerifier};
 use serde_json::{Value, json};
 
+use super::connect::OtherClaims;
 use super::*;
 use crate::Step;
 use crate::settings::Secret;
@@ -21,6 +22,17 @@ const CALLBACK: &str = "https://app.example.test/login/oidc/keycloak/callback";
 const CLIENT_ID: &str = "app";
 const SECRET: &str = "client-s3cret";
 const SUBJECT: &str = "248289761001";
+const GROUPS: [&str; 2] = ["/Admins/PXE", "operators"];
+
+/// ID token claims with more than openidconnect reads, such as groups.
+type Claims = IdTokenClaims<OtherClaims, CoreGenderClaim>;
+
+/// `claims` with the claims of `more` added.
+fn adding(claims: CoreIdTokenClaims, more: Value) -> Claims {
+    let mut all = serde_json::to_value(claims).unwrap();
+    all.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+    serde_json::from_value(all).unwrap()
+}
 
 fn discovery(issuer: &str) -> Value {
     json!({
@@ -46,6 +58,7 @@ fn settings() -> ProviderSettings {
         label: Some("Keycloak".into()),
         scopes: None,
         assume_email_verified: false,
+        groups_claim: None,
     }
 }
 
@@ -84,12 +97,22 @@ impl Flow {
         Self::start(oidc(|_| {}), provider(), BeginOptions::default())
     }
 
-    /// Valid ID token claims for this sign-in.
-    fn claims(&self) -> CoreIdTokenClaims {
+    /// Valid ID token claims for this sign-in, with the groups.
+    fn claims(&self) -> Claims {
+        adding(self.claims_without_groups(), json!({ "groups": GROUPS }))
+    }
+
+    /// Valid ID token claims for this sign-in, without a groups claim.
+    fn claims_without_groups(&self) -> CoreIdTokenClaims {
         let nonce = self.begin.pending.nonce.clone().expect("a nonce");
         claims(ISSUER, CLIENT_ID, SUBJECT)
             .set_nonce(Some(Nonce::new(nonce)))
             .set_email_verified(Some(true))
+    }
+
+    fn userinfo_reply(&self, body: Value) {
+        self.http
+            .push(Method::GET, USERINFO, 200, "application/json", &body.to_string());
     }
 
     fn token_reply(&self, id_token: Option<&str>) {
@@ -114,7 +137,7 @@ impl Flow {
     }
 
     /// Signs `claims`, answers the token request with it, and finishes.
-    fn finish_signed(&self, claims: CoreIdTokenClaims) -> Result<Login, Error> {
+    fn finish_signed<AC: AdditionalClaims>(&self, claims: IdTokenClaims<AC, CoreGenderClaim>) -> Result<Login, Error> {
         self.token_reply(Some(&sign(claims, signing_key())));
         self.finish()
     }
@@ -169,6 +192,7 @@ fn finishes_a_valid_login() {
     assert!(login.identity.email_verified);
     assert!(!login.reauthenticated);
     assert_eq!(login.data.as_deref(), Some("invitation-7f3a"));
+    assert_eq!(login.groups, GROUPS, "as sent: same case, same order");
 
     let request = flow.http.last(TOKEN);
     let form: HashMap<String, String> = url::form_urlencoded::parse(request.body.as_bytes())
@@ -184,7 +208,7 @@ fn finishes_a_valid_login() {
     assert_eq!(
         flow.http.count(USERINFO),
         0,
-        "the ID token has the email and its verification"
+        "the ID token has the email, its verification and the groups"
     );
 }
 
@@ -479,6 +503,102 @@ fn assume_email_verified_applies_only_when_absent() {
 }
 
 #[test]
+fn groups_come_from_userinfo_when_the_id_token_has_none() {
+    let flow = Flow::new();
+    flow.userinfo_reply(json!({"sub": SUBJECT, "email": "other@example.test", "groups": ["operators"]}));
+    let login = flow.finish_signed(flow.claims_without_groups()).unwrap();
+    assert_eq!(login.groups, ["operators"]);
+    assert_eq!(
+        login.identity.email.as_deref(),
+        Some("jane.doe@example.test"),
+        "the ID token's email stands: it came with its verification"
+    );
+    assert_eq!(flow.http.last(USERINFO).headers["authorization"], "Bearer access-123");
+}
+
+#[test]
+fn groups_claim_is_a_setting() {
+    let flow = Flow::start(
+        oidc(|provider| provider.groups_claim = Some("roles".into())),
+        provider(),
+        BeginOptions::default(),
+    );
+    let claims = adding(
+        flow.claims_without_groups(),
+        json!({"roles": ["pxe-admin"], "groups": ["ignored"]}),
+    );
+    assert_eq!(flow.finish_signed(claims).unwrap().groups, ["pxe-admin"]);
+    assert_eq!(flow.http.count(USERINFO), 0);
+
+    let flow = Flow::start(
+        oidc(|provider| provider.groups_claim = Some("roles".into())),
+        provider(),
+        BeginOptions::default(),
+    );
+    flow.userinfo_reply(json!({"sub": SUBJECT, "roles": ["pxe-operator"]}));
+    let claims = adding(flow.claims_without_groups(), json!({"groups": ["ignored"]}));
+    assert_eq!(flow.finish_signed(claims).unwrap().groups, ["pxe-operator"]);
+}
+
+#[test]
+fn no_groups_claim_means_no_groups() {
+    let flow = Flow::new();
+    flow.userinfo_reply(json!({"sub": SUBJECT}));
+    assert!(
+        flow.finish_signed(flow.claims_without_groups())
+            .unwrap()
+            .groups
+            .is_empty()
+    );
+    assert_eq!(flow.http.count(USERINFO), 1);
+
+    // A null claim is an absent one.
+    let flow = Flow::new();
+    flow.userinfo_reply(json!({"sub": SUBJECT, "groups": ["operators"]}));
+    let null = adding(flow.claims_without_groups(), json!({ "groups": null }));
+    assert_eq!(flow.finish_signed(null).unwrap().groups, ["operators"]);
+
+    // An empty list is an answer: userinfo is not asked.
+    let flow = Flow::new();
+    let empty = adding(flow.claims_without_groups(), json!({ "groups": [] }));
+    assert!(flow.finish_signed(empty).unwrap().groups.is_empty());
+    assert_eq!(flow.http.count(USERINFO), 0);
+
+    let mut document = discovery(ISSUER);
+    document.as_object_mut().unwrap().remove("userinfo_endpoint");
+    let flow = Flow::start(oidc(|_| {}), provider_with(&document), BeginOptions::default());
+    assert!(
+        flow.finish_signed(flow.claims_without_groups())
+            .unwrap()
+            .groups
+            .is_empty()
+    );
+}
+
+#[test]
+fn groups_that_are_not_a_list_of_strings_are_refused() {
+    let invalid = [
+        json!("admins"),
+        json!(["admins", 7]),
+        json!(["admins", null]),
+        json!({"admins": true}),
+        json!(true),
+    ];
+    for groups in invalid {
+        let flow = Flow::new();
+        let claims = adding(flow.claims_without_groups(), json!({ "groups": groups.clone() }));
+        assert_eq!(flow.finish_signed(claims).err(), Some(Error::InvalidGroups), "{groups}");
+    }
+
+    let flow = Flow::new();
+    flow.userinfo_reply(json!({"sub": SUBJECT, "groups": "admins"}));
+    assert_eq!(
+        flow.finish_signed(flow.claims_without_groups()).err(),
+        Some(Error::InvalidGroups)
+    );
+}
+
+#[test]
 fn reauthentication_adds_prompt_and_max_age() {
     let options = BeginOptions {
         reauthenticate: Some(SUBJECT.into()),
@@ -536,13 +656,10 @@ fn tolerates_a_missing_trailing_slash() {
     let issuer = "https://sso.example.test/realms/main/";
     let flow = Flow::start(oidc(|_| {}), provider_with(&discovery(issuer)), BeginOptions::default());
     let nonce = flow.claims().nonce().cloned();
-    let login = flow
-        .finish_signed(
-            claims(issuer, CLIENT_ID, SUBJECT)
-                .set_nonce(nonce)
-                .set_email_verified(Some(true)),
-        )
-        .unwrap();
+    let claims = claims(issuer, CLIENT_ID, SUBJECT)
+        .set_nonce(nonce)
+        .set_email_verified(Some(true));
+    let login = flow.finish_signed(adding(claims, json!({ "groups": GROUPS }))).unwrap();
     assert_eq!(login.identity.issuer, issuer);
 }
 
@@ -671,6 +788,18 @@ fn settings_are_checked() {
         problem(&|provider| provider.scopes = Some(vec!["openid email".into()])),
         setting("scopes")
     );
+    assert_eq!(
+        problem(&|provider| provider.groups_claim = Some(" ".into())),
+        setting("groups_claim")
+    );
+    assert_eq!(
+        problem(&|provider| {
+            provider.kind = ProviderKind::Github;
+            provider.issuer = None;
+            provider.groups_claim = Some("groups".into());
+        }),
+        setting("groups_claim")
+    );
 
     let twice = Oidc::new(&OidcSettings {
         providers: vec![settings(), settings()],
@@ -790,6 +919,7 @@ mod github_flow {
                 label: None,
                 scopes: None,
                 assume_email_verified: false,
+                groups_claim: None,
             }],
         })
         .unwrap()
@@ -833,6 +963,7 @@ mod github_flow {
         assert_eq!(login.identity.email.as_deref(), Some("octo.cat@example.test"));
         assert!(login.identity.email_verified);
         assert_eq!(login.auth_time, None);
+        assert!(login.groups.is_empty());
 
         let token_request = http.last(TOKEN);
         assert!(token_request.body.contains("client_secret=github-s3cret"));

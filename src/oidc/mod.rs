@@ -54,6 +54,8 @@ const LIFETIME: TimeDelta = TimeDelta::minutes(10);
 
 const MAX_NAME_LENGTH: usize = 32;
 
+const DEFAULT_GROUPS_CLAIM: &str = "groups";
+
 /// `max_age` of a reauthentication. `prompt=login` forces the new authentication; `max_age` makes
 /// `auth_time` mandatory. Not 0: Authelia up to 4.39.28 loops on `max_age=0`, and Entra ID is
 /// reported to cap the token's expiry at `auth_time + max_age`.
@@ -72,6 +74,7 @@ struct Provider {
     client_secret: ClientSecret,
     scopes: Vec<Scope>,
     assume_email_verified: bool,
+    groups_claim: String,
     protocol: Protocol,
 }
 
@@ -145,6 +148,10 @@ pub struct Login {
     pub reauthenticated: bool,
     /// The value given in [`BeginOptions::data`].
     pub data: Option<String>,
+    /// The person's groups, exactly as the provider sent them in the `groups_claim` claim: names
+    /// or paths, in its order. Empty when it sends none, and for GitHub. Granting rights from
+    /// them is the application's job.
+    pub groups: Vec<String>,
 }
 
 impl Oidc {
@@ -256,7 +263,7 @@ impl Oidc {
         let callback = callback::parse(callback_query, &pending.state)?;
         let redirect_url = RedirectUrl::new(pending.redirect_url).map_err(|_| Error::InvalidRedirectUrl)?;
         let verifier = PkceCodeVerifier::new(pending.pkce_verifier);
-        let (identity, auth_time) = match &provider.protocol {
+        let (identity, auth_time, groups) = match &provider.protocol {
             Protocol::OpenIdConnect(discovery) => {
                 let discovered = discovery.get(http).await?;
                 callback::check_issuer(&callback, discovered.issuer.as_str(), discovered.requires_issuer)?;
@@ -272,7 +279,8 @@ impl Oidc {
                         since: started_at,
                     }),
                 };
-                connect::finish(provider, &discovered, http, exchange).await?
+                let verified = connect::finish(provider, &discovered, http, exchange).await?;
+                (verified.identity, verified.auth_time, verified.groups)
             }
             Protocol::Github(github) => {
                 if pending.reauthenticate.is_some() {
@@ -283,7 +291,7 @@ impl Oidc {
                 let identity = github
                     .finish(provider, http, callback.code, verifier, redirect_url)
                     .await?;
-                (identity, None)
+                (identity, None, Vec::new())
             }
         };
         Ok(Login {
@@ -291,6 +299,7 @@ impl Oidc {
             auth_time: auth_time.map(|auth_time| auth_time.timestamp()),
             reauthenticated: pending.reauthenticate.is_some(),
             data: pending.data,
+            groups,
         })
     }
 
@@ -355,6 +364,14 @@ impl Provider {
                 "must not hold an empty scope or a space",
             ));
         }
+        let groups_claim = match (entry.kind, entry.groups_claim.as_deref().map(str::trim)) {
+            (_, None) => DEFAULT_GROUPS_CLAIM.to_owned(),
+            (ProviderKind::Github, Some(_)) => {
+                return Err(Error::settings(setting("groups_claim"), "does not apply to GitHub"));
+            }
+            (ProviderKind::Oidc, Some("")) => return Err(Error::settings(setting("groups_claim"), "is empty")),
+            (ProviderKind::Oidc, Some(claim)) => claim.to_owned(),
+        };
         let protocol = match entry.kind {
             ProviderKind::Oidc => {
                 let issuer = entry
@@ -377,6 +394,7 @@ impl Provider {
                 .map(Scope::new)
                 .collect(),
             assume_email_verified: entry.assume_email_verified,
+            groups_claim,
             protocol,
         })
     }

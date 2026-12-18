@@ -3,13 +3,17 @@
 use chrono::{DateTime, Utc};
 use oauth2::{AsyncHttpClient, AuthType, RequestTokenError, StandardErrorResponse};
 use openidconnect::core::{
-    CoreClient, CoreClientAuthMethod, CoreErrorResponseType, CoreProviderMetadata, CoreUserInfoClaims,
+    CoreAuthDisplay, CoreAuthPrompt, CoreClientAuthMethod, CoreErrorResponseType, CoreGenderClaim, CoreJsonWebKey,
+    CoreJweContentEncryptionAlgorithm, CoreJwsSigningAlgorithm, CoreProviderMetadata, CoreRevocableToken,
+    CoreRevocationErrorResponse, CoreTokenIntrospectionResponse, CoreTokenType,
 };
 use openidconnect::{
-    AuthorizationCode, ClaimsVerificationError, EndpointMaybeSet, EndpointNotSet, EndpointSet, Nonce,
-    OAuth2TokenResponse, PkceCodeVerifier, RedirectUrl, TokenResponse, UserInfoError,
+    AdditionalClaims, AuthorizationCode, ClaimsVerificationError, EmptyExtraTokenFields, EndpointMaybeSet,
+    EndpointNotSet, EndpointSet, IdTokenFields, Nonce, OAuth2TokenResponse, PkceCodeVerifier, RedirectUrl,
+    StandardTokenResponse, TokenResponse, UserInfoClaims, UserInfoError,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 
 use super::Provider;
 use super::callback::error_code;
@@ -18,10 +22,43 @@ use crate::error::{Error, Step};
 use crate::identity::{Identity, normalize_email};
 use crate::keys::{self, CLOCK_SKEW};
 
-/// A client built from discovery: authorization endpoint set, token and userinfo endpoints as
-/// discovered.
-pub(super) type Client =
-    CoreClient<EndpointSet, EndpointNotSet, EndpointNotSet, EndpointNotSet, EndpointMaybeSet, EndpointMaybeSet>;
+/// The claims openidconnect does not read itself, among them the groups, whose name is a setting.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(transparent)]
+pub(super) struct OtherClaims(pub(super) Map<String, Value>);
+
+impl AdditionalClaims for OtherClaims {}
+
+/// `CoreClient`, with [`OtherClaims`] kept in the ID token. Built from discovery: authorization
+/// endpoint set, token and userinfo endpoints as discovered.
+pub(super) type Client = openidconnect::Client<
+    OtherClaims,
+    CoreAuthDisplay,
+    CoreGenderClaim,
+    CoreJweContentEncryptionAlgorithm,
+    CoreJsonWebKey,
+    CoreAuthPrompt,
+    StandardErrorResponse<CoreErrorResponseType>,
+    StandardTokenResponse<
+        IdTokenFields<
+            OtherClaims,
+            EmptyExtraTokenFields,
+            CoreGenderClaim,
+            CoreJweContentEncryptionAlgorithm,
+            CoreJwsSigningAlgorithm,
+        >,
+        CoreTokenType,
+    >,
+    CoreTokenIntrospectionResponse,
+    CoreRevocableToken,
+    CoreRevocationErrorResponse,
+    EndpointSet,
+    EndpointNotSet,
+    EndpointNotSet,
+    EndpointNotSet,
+    EndpointMaybeSet,
+    EndpointMaybeSet,
+>;
 
 /// Authenticates with `client_secret_basic`, or with `client_secret_post` when the provider does
 /// not offer basic.
@@ -37,7 +74,7 @@ pub(super) fn client(provider: &Provider, metadata: CoreProviderMetadata, redire
         } else {
             AuthType::BasicAuth
         };
-    CoreClient::from_provider_metadata(
+    Client::from_provider_metadata(
         metadata,
         provider.client_id.clone(),
         Some(provider.client_secret.clone()),
@@ -62,14 +99,21 @@ pub(super) struct Reauthentication {
     pub(super) since: DateTime<Utc>,
 }
 
+/// What the ID token, completed by userinfo, says.
+pub(super) struct Verified {
+    pub(super) identity: Identity,
+    pub(super) auth_time: Option<DateTime<Utc>>,
+    pub(super) groups: Vec<String>,
+}
+
 /// Exchanges the code, verifies the ID token, and reads userinfo when the ID token lacks the
-/// email or its verification.
+/// email, its verification, or the groups claim.
 pub(super) async fn finish<C>(
     provider: &Provider,
     discovered: &Discovered,
     http: &C,
     exchange: Exchange,
-) -> Result<(Identity, Option<DateTime<Utc>>), Error>
+) -> Result<Verified, Error>
 where
     C: for<'c> AsyncHttpClient<'c>,
 {
@@ -122,19 +166,24 @@ where
 
     let mut email = claims.email().map(|email| email.as_str().to_owned());
     let mut email_verified = claims.email_verified();
-    if (email.is_none() || email_verified.is_none()) && discovered.metadata.userinfo_endpoint().is_some() {
-        let userinfo: CoreUserInfoClaims = client
+    let mut groups = groups(claims.additional_claims(), &provider.groups_claim)?;
+    let needs_email = email.is_none() || email_verified.is_none();
+    if (needs_email || groups.is_none()) && discovered.metadata.userinfo_endpoint().is_some() {
+        let userinfo: UserInfoClaims<OtherClaims, CoreGenderClaim> = client
             .user_info(tokens.access_token().clone(), Some(claims.subject().clone()))
             .map_err(|_| Error::Unreadable { step: Step::UserInfo })?
             .request_async(http)
             .await
             .map_err(userinfo_error)?;
-        if let Some(found) = userinfo.email() {
+        if needs_email && let Some(found) = userinfo.email() {
             email = Some(found.as_str().to_owned());
             // An explicit `false` in the ID token stands unless userinfo says otherwise.
             if let Some(verified) = userinfo.email_verified() {
                 email_verified = Some(verified);
             }
+        }
+        if groups.is_none() {
+            groups = self::groups(userinfo.additional_claims(), &provider.groups_claim)?;
         }
     }
     let email = email.as_deref().and_then(normalize_email);
@@ -144,7 +193,26 @@ where
         email_verified: email.is_some() && email_verified.unwrap_or(provider.assume_email_verified),
         email,
     };
-    Ok((identity, claims.auth_time()))
+    Ok(Verified {
+        identity,
+        auth_time: claims.auth_time(),
+        groups: groups.unwrap_or_default(),
+    })
+}
+
+/// The groups in the claim `name`, as the provider wrote them. `None` when the claim is absent or
+/// null. Anything but a list of strings is refused rather than read as no groups: an application
+/// may deny access by group, and a broken mapping must not lift that.
+fn groups(claims: &OtherClaims, name: &str) -> Result<Option<Vec<String>>, Error> {
+    match claims.0.get(name) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Array(items)) => items
+            .iter()
+            .map(|item| item.as_str().map(str::to_owned).ok_or(Error::InvalidGroups))
+            .collect::<Result<_, _>>()
+            .map(Some),
+        Some(_) => Err(Error::InvalidGroups),
+    }
 }
 
 fn invalid_id_token(reason: &'static str) -> Error {

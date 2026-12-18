@@ -10,11 +10,12 @@ use http::header::CONTENT_TYPE;
 use http::{HeaderMap, Method, Response};
 use oauth2::{AsyncHttpClient, HttpRequest, HttpResponse};
 use openidconnect::core::{
-    CoreIdToken, CoreIdTokenClaims, CoreJsonWebKey, CoreJwsSigningAlgorithm, CoreRsaPrivateSigningKey,
+    CoreGenderClaim, CoreIdTokenClaims, CoreJsonWebKey, CoreJweContentEncryptionAlgorithm, CoreJwsSigningAlgorithm,
+    CoreRsaPrivateSigningKey,
 };
 use openidconnect::{
-    Audience, EmptyAdditionalClaims, EndUserEmail, IssuerUrl, JsonWebKeyId, PrivateSigningKey, StandardClaims,
-    SubjectIdentifier,
+    AdditionalClaims, Audience, EmptyAdditionalClaims, EndUserEmail, IdToken, IdTokenClaims, IssuerUrl, JsonWebKeyId,
+    PrivateSigningKey, StandardClaims, SubjectIdentifier,
 };
 
 pub(crate) use pollster::block_on;
@@ -65,14 +66,23 @@ pub(crate) fn claims(issuer: &str, audience: &str, subject: &str) -> CoreIdToken
 }
 
 /// Signs `claims` with RS256.
-pub(crate) fn sign(claims: CoreIdTokenClaims, key: &CoreRsaPrivateSigningKey) -> String {
-    CoreIdToken::new(claims, key, CoreJwsSigningAlgorithm::RsaSsaPkcs1V15Sha256, None, None)
-        .expect("token")
-        .to_string()
+pub(crate) fn sign<AC: AdditionalClaims>(
+    claims: IdTokenClaims<AC, CoreGenderClaim>,
+    key: &CoreRsaPrivateSigningKey,
+) -> String {
+    IdToken::<AC, CoreGenderClaim, CoreJweContentEncryptionAlgorithm, CoreJwsSigningAlgorithm>::new(
+        claims,
+        key,
+        CoreJwsSigningAlgorithm::RsaSsaPkcs1V15Sha256,
+        None,
+        None,
+    )
+    .expect("token")
+    .to_string()
 }
 
 /// The same claims with `"alg": "none"` and no signature.
-pub(crate) fn unsigned(claims: CoreIdTokenClaims) -> String {
+pub(crate) fn unsigned<AC: AdditionalClaims>(claims: IdTokenClaims<AC, CoreGenderClaim>) -> String {
     let signed = sign(claims, signing_key());
     let payload = signed.split('.').nth(1).expect("payload");
     // {"alg":"none","typ":"JWT"}
