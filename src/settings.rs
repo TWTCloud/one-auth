@@ -68,7 +68,7 @@ pub struct ProviderSettings {
     #[serde(default)]
     pub assume_email_verified: bool,
     /// Top-level claim holding the person's groups, read from the ID token, then from userinfo.
-    /// `groups` by default. OpenID Connect only.
+    /// Unset: groups are not read. OpenID Connect only.
     #[serde(default)]
     pub groups_claim: Option<String>,
 }

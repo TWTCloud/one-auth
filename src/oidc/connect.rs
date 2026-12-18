@@ -107,7 +107,7 @@ pub(super) struct Verified {
 }
 
 /// Exchanges the code, verifies the ID token, and reads userinfo when the ID token lacks the
-/// email, its verification, or the groups claim.
+/// email, its verification, or the groups claim when `groups_claim` is set.
 pub(super) async fn finish<C>(
     provider: &Provider,
     discovered: &Discovered,
@@ -166,9 +166,14 @@ where
 
     let mut email = claims.email().map(|email| email.as_str().to_owned());
     let mut email_verified = claims.email_verified();
-    let mut groups = groups(claims.additional_claims(), &provider.groups_claim)?;
+    let groups_claim = provider.groups_claim.as_deref();
+    let mut groups = match groups_claim {
+        Some(name) => self::groups(claims.additional_claims(), name)?,
+        None => None,
+    };
     let needs_email = email.is_none() || email_verified.is_none();
-    if (needs_email || groups.is_none()) && discovered.metadata.userinfo_endpoint().is_some() {
+    let needs_groups = groups_claim.is_some() && groups.is_none();
+    if (needs_email || needs_groups) && discovered.metadata.userinfo_endpoint().is_some() {
         let userinfo: UserInfoClaims<OtherClaims, CoreGenderClaim> = client
             .user_info(tokens.access_token().clone(), Some(claims.subject().clone()))
             .map_err(|_| Error::Unreadable { step: Step::UserInfo })?
@@ -182,8 +187,8 @@ where
                 email_verified = Some(verified);
             }
         }
-        if groups.is_none() {
-            groups = self::groups(userinfo.additional_claims(), &provider.groups_claim)?;
+        if needs_groups && let Some(name) = groups_claim {
+            groups = self::groups(userinfo.additional_claims(), name)?;
         }
     }
     let email = email.as_deref().and_then(normalize_email);

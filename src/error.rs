@@ -74,7 +74,8 @@ pub enum Error {
     SubjectMismatch,
     /// The claim named by `groups_claim`, in the ID token or at userinfo, is not a list of
     /// strings, or the provider sends it from another endpoint, as Entra ID does above 200 groups.
-    /// The provider's mapping, or the setting, needs changing.
+    /// The provider's mapping, or the setting, needs changing. Never returned without
+    /// `groups_claim`.
     InvalidGroups,
     /// The provider cannot reauthenticate: GitHub.
     ReauthenticationUnsupported,

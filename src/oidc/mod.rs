@@ -54,8 +54,6 @@ const LIFETIME: TimeDelta = TimeDelta::minutes(10);
 
 const MAX_NAME_LENGTH: usize = 32;
 
-const DEFAULT_GROUPS_CLAIM: &str = "groups";
-
 /// `max_age` of a reauthentication. `prompt=login` forces the new authentication; `max_age` makes
 /// `auth_time` mandatory. Not 0: Authelia up to 4.39.28 loops on `max_age=0`, and Entra ID is
 /// reported to cap the token's expiry at `auth_time + max_age`.
@@ -74,7 +72,7 @@ struct Provider {
     client_secret: ClientSecret,
     scopes: Vec<Scope>,
     assume_email_verified: bool,
-    groups_claim: String,
+    groups_claim: Option<String>,
     protocol: Protocol,
 }
 
@@ -148,9 +146,10 @@ pub struct Login {
     pub reauthenticated: bool,
     /// The value given in [`BeginOptions::data`].
     pub data: Option<String>,
-    /// The person's groups, exactly as the provider sent them in the `groups_claim` claim: names
-    /// or paths, in its order. Empty when it sends none, and for GitHub. Granting rights from
-    /// them is the application's job.
+    /// The person's groups, exactly as the provider sent them in the claim named by
+    /// `groups_claim`: names or paths, in its order. Empty when `groups_claim` is not set, when
+    /// the provider sends none, and for GitHub. Granting rights from them is the application's
+    /// job.
     pub groups: Vec<String>,
 }
 
@@ -365,12 +364,12 @@ impl Provider {
             ));
         }
         let groups_claim = match (entry.kind, entry.groups_claim.as_deref().map(str::trim)) {
-            (_, None) => DEFAULT_GROUPS_CLAIM.to_owned(),
+            (_, None) => None,
             (ProviderKind::Github, Some(_)) => {
                 return Err(Error::settings(setting("groups_claim"), "does not apply to GitHub"));
             }
             (ProviderKind::Oidc, Some("")) => return Err(Error::settings(setting("groups_claim"), "is empty")),
-            (ProviderKind::Oidc, Some(claim)) => claim.to_owned(),
+            (ProviderKind::Oidc, Some(claim)) => Some(claim.to_owned()),
         };
         let protocol = match entry.kind {
             ProviderKind::Oidc => {
