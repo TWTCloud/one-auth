@@ -22,7 +22,7 @@ Built on [`openidconnect`](https://crates.io/crates/openidconnect) and [`oauth2`
 cargo add one-auth
 ```
 
-Releases are published by CI from a `v*` tag on `main` (`.github/workflows/release.yml`), never from a workstation.
+Releases are published by CI from a `v*` tag on `main` (`.github/workflows/release.yml`), never from a workstation: first to crates.io, then as a GitHub release whose notes list the merged pull requests.
 
 ## Settings
 

@@ -1,6 +1,7 @@
 name: release
 
-# Publishes one-auth to crates.io from a `v*` tag on main, never from a workstation.
+# Publishes one-auth to crates.io from a `v*` tag on main, never from a workstation, then creates
+# the GitHub release of that tag.
 # The token comes from crates.io trusted publishing (OIDC): crates.io trusts this workflow
 # file in the `crates-io` environment, and refuses API tokens for new versions.
 
@@ -60,3 +61,23 @@ jobs:
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
         run: cargo publish --locked --package one-auth
+
+  # Announces a version on GitHub only once crates.io has it. A separate job, so that the publish
+  # job keeps no write access to the repository.
+  github-release:
+    needs: publish
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Create the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          version="${TAG#v}"
+          gh release create "$TAG" --verify-tag --title "one-auth $version" --generate-notes \
+            --notes "Published on [crates.io](https://crates.io/crates/one-auth/$version). Documentation on [docs.rs](https://docs.rs/one-auth/$version)."
