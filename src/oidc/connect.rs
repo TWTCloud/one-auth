@@ -52,8 +52,14 @@ pub(super) struct Exchange {
     pub(super) verifier: PkceCodeVerifier,
     pub(super) redirect_url: RedirectUrl,
     pub(super) nonce: Nonce,
-    /// The start of the sign-in, when it asked for reauthentication.
-    pub(super) reauthenticated_since: Option<DateTime<Utc>>,
+    pub(super) reauthentication: Option<Reauthentication>,
+}
+
+/// Who must authenticate again, and since when.
+pub(super) struct Reauthentication {
+    pub(super) subject: String,
+    /// The start of the sign-in.
+    pub(super) since: DateTime<Utc>,
 }
 
 /// Exchanges the code, verifies the ID token, and reads userinfo when the ID token lacks the
@@ -101,12 +107,17 @@ where
     {
         return Err(invalid_id_token("issued to another party"));
     }
-    if let Some(since) = exchange.reauthenticated_since
-        && claims
+    if let Some(reauthentication) = &exchange.reauthentication {
+        // The form behind `prompt=login` lets anyone sign in: it must be the same person.
+        if claims.subject().as_str() != reauthentication.subject {
+            return Err(Error::WrongAccount);
+        }
+        if claims
             .auth_time()
-            .is_none_or(|auth_time| auth_time < since - CLOCK_SKEW)
-    {
-        return Err(Error::ReauthenticationNotProven);
+            .is_none_or(|auth_time| auth_time < reauthentication.since - CLOCK_SKEW)
+        {
+            return Err(Error::ReauthenticationNotProven);
+        }
     }
 
     let mut email = claims.email().map(|email| email.as_str().to_owned());
@@ -120,7 +131,10 @@ where
             .map_err(userinfo_error)?;
         if let Some(found) = userinfo.email() {
             email = Some(found.as_str().to_owned());
-            email_verified = userinfo.email_verified();
+            // An explicit `false` in the ID token stands unless userinfo says otherwise.
+            if let Some(verified) = userinfo.email_verified() {
+                email_verified = Some(verified);
+            }
         }
     }
     let email = email.as_deref().and_then(normalize_email);

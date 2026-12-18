@@ -75,6 +75,8 @@ pub enum Error {
     ReauthenticationUnsupported,
     /// Reauthentication was asked, but the provider did not prove a recent authentication.
     ReauthenticationNotProven,
+    /// Reauthentication was asked for one person, and the provider authenticated another.
+    WrongAccount,
     /// A trusted proxy sent a duplicated or malformed identity header.
     MalformedHeader,
     /// The Cloudflare Access token is invalid.
@@ -137,6 +139,9 @@ impl fmt::Display for Error {
             Self::SubjectMismatch => f.write_str("the userinfo endpoint answered about another subject"),
             Self::ReauthenticationUnsupported => f.write_str("this provider cannot reauthenticate"),
             Self::ReauthenticationNotProven => f.write_str("the provider did not prove a recent authentication"),
+            Self::WrongAccount => {
+                f.write_str("the provider authenticated another person than the one to reauthenticate")
+            }
             Self::MalformedHeader => f.write_str("the proxy sent a duplicated or malformed identity header"),
             Self::InvalidAccessToken { reason } => write!(f, "the Cloudflare Access token is invalid: {reason}"),
         }

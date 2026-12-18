@@ -127,13 +127,13 @@ Rules:
    - the pending login is older than 10 minutes;
    - it arrives for another provider than the pending login's;
    - a parameter appears twice;
+   - `state` differs from the pending login's (compared in constant time), checked before anything else in the callback is believed;
    - `error` is present (reported with its code, such as `access_denied`);
-   - `state` differs from the pending login's (compared in constant time);
-   - `iss` is present and differs from the issuer ([RFC 9207](https://www.rfc-editor.org/rfc/rfc9207));
+   - `iss` differs from the issuer, or is missing while the discovery document announces it (`authorization_response_iss_parameter_supported`, [RFC 9207](https://www.rfc-editor.org/rfc/rfc9207));
    - `code` is missing.
 3. The token request sends the code, the PKCE verifier and the same `redirect_uri`. The client authenticates with `client_secret_basic`, or with `client_secret_post` when the provider does not offer basic.
 4. The ID token is checked: signature with the provider's keys (RS256, RS384, RS512, PS256, PS384, PS512, ES256, ES384 or EdDSA; never HMAC or `none`), `iss`, `aud` containing the client ID and no other audience, `azp` equal to the client ID when present, `exp`, `nonce`, and a non-empty `sub`. An unknown key ID makes the keys be fetched again, at most once a minute.
-5. When the ID token has no `email` or no `email_verified`, both are read from the userinfo endpoint, whose `sub` must equal the ID token's. Authelia, for one, only puts the email there.
+5. When the ID token has no `email` or no `email_verified`, the userinfo endpoint is read, and its `sub` must equal the ID token's. Its email replaces the ID token's, and so does its `email_verified` when it gives one; an explicit `false` in the ID token otherwise stands. Authelia, for one, only puts the email there.
 6. The application deletes the pending login: it is used once.
 
 ### Pending login
@@ -147,11 +147,11 @@ Rules:
 
 ### Reauthentication
 
-Before a sensitive change, the application can send the person back to the provider with `prompt=login` and `max_age=0`. The result is accepted only if the ID token's `auth_time` is no earlier than 60 seconds before the request started. A missing `auth_time` is a refusal. Support depends on the provider. GitHub has no reauthentication: the request is refused before any redirection.
+Before a sensitive change, the application can send the person back to the provider with `prompt=login` and `max_age=0`, naming the subject of the person signed in. The result is accepted only if the ID token's `sub` is that subject, since the provider's form lets anyone sign in, and if its `auth_time` is no earlier than 60 seconds before the request started. A missing `auth_time` is a refusal. Support depends on the provider. GitHub has no reauthentication: the request is refused before any redirection.
 
 ### GitHub
 
-GitHub only offers OAuth2: `{issuer}/login/oauth/authorize` and `{issuer}/login/oauth/access_token`, with `state` and PKCE. After the token request:
+GitHub only offers OAuth2: `{issuer}/login/oauth/authorize` and `{issuer}/login/oauth/access_token`, with `state` and PKCE. When GitHub names itself in the callback, `iss` must be `{issuer}/login/oauth`, its authorization server; it is not required yet, since GitHub announces it without sending it everywhere. After the token request:
 
 - `GET {api}/user` gives the subject: the numeric `id`, since logins can be renamed.
 - `GET {api}/user/emails` gives the primary email and its `verified` flag; it needs the `user:email` scope.

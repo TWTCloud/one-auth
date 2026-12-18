@@ -8,6 +8,7 @@ use http::header::ACCEPT;
 use oauth2::AsyncHttpClient;
 use openidconnect::IssuerUrl;
 use openidconnect::core::CoreProviderMetadata;
+use serde::Deserialize;
 use url::Url;
 
 use crate::error::{Error, Step};
@@ -29,6 +30,8 @@ pub(super) struct Discovered {
     /// trailing slash.
     pub(super) issuer: IssuerUrl,
     pub(super) metadata: CoreProviderMetadata,
+    /// The provider announces that it names itself in the callback (RFC 9207).
+    pub(super) requires_issuer: bool,
     pub(super) keys: Arc<KeyCache>,
     at: DateTime<Utc>,
 }
@@ -81,6 +84,7 @@ impl Discovery {
         let accept = [(ACCEPT, HeaderValue::from_static("application/json"))];
         let body = fetch::get(http, Step::Discovery, url.as_str(), &accept).await?;
         let metadata: CoreProviderMetadata = serde_json::from_slice(&body).map_err(|_| unreadable.clone())?;
+        let announced: IssuerParameter = serde_json::from_slice(&body).map_err(|_| unreadable.clone())?;
         let issuer = metadata.issuer().clone();
         if !same_issuer(issuer.as_str(), self.issuer.as_str()) {
             return Err(Error::IssuerMismatch);
@@ -105,6 +109,7 @@ impl Discovery {
         Ok(Discovered {
             issuer,
             metadata,
+            requires_issuer: announced.authorization_response_iss_parameter_supported,
             keys,
             at: Utc::now(),
         })
@@ -113,6 +118,13 @@ impl Discovery {
     fn lock(&self) -> MutexGuard<'_, Option<Arc<Discovered>>> {
         self.cached.lock().unwrap_or_else(PoisonError::into_inner)
     }
+}
+
+/// The RFC 9207 metadata, which openidconnect does not read.
+#[derive(Deserialize)]
+struct IssuerParameter {
+    #[serde(default)]
+    authorization_response_iss_parameter_supported: bool,
 }
 
 /// Equal, or equal but for one trailing slash: Authentik's issuers end with `/`, and people copy

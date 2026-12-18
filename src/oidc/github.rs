@@ -23,6 +23,9 @@ type Client = BasicClient<EndpointSet, EndpointNotSet, EndpointNotSet, EndpointN
 
 pub(super) struct Github {
     issuer: String,
+    /// What GitHub calls itself in the callback's `iss`: its authorization server, not the
+    /// issuer of identities.
+    authorization_server: String,
     authorize: AuthUrl,
     token: TokenUrl,
     api: String,
@@ -70,13 +73,14 @@ impl Github {
         Ok(Self {
             authorize: AuthUrl::new(format!("{issuer}/login/oauth/authorize")).map_err(invalid)?,
             token: TokenUrl::new(format!("{issuer}/login/oauth/access_token")).map_err(invalid)?,
+            authorization_server: format!("{issuer}/login/oauth"),
             issuer: issuer.to_owned(),
             api,
         })
     }
 
-    pub(super) fn issuer(&self) -> &str {
-        &self.issuer
+    pub(super) fn authorization_server(&self) -> &str {
+        &self.authorization_server
     }
 
     fn client(&self, provider: &Provider, redirect_url: RedirectUrl) -> Client {

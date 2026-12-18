@@ -28,7 +28,7 @@ fn with_state(query: &str, state: &str) -> String {
 async fn signs_in_with_keycloak() {
     let (oidc, http, browser) = (oidc(), http(), Browser::new());
     let options = BeginOptions {
-        reauthenticate: false,
+        reauthenticate: None,
         data: Some("invitation-token".into()),
     };
     let begin = oidc.begin(&http, "keycloak", CALLBACK, options).await.unwrap();
@@ -154,7 +154,11 @@ async fn reauthenticates_with_max_age_zero() {
         .await
         .unwrap();
     let query = browser.sign_in(&first.authorization_url, ALICE.0, ALICE.1).await;
-    oidc.finish(&http, "keycloak", first.pending, &query).await.unwrap();
+    let alice = oidc
+        .finish(&http, "keycloak", first.pending, &query)
+        .await
+        .unwrap()
+        .identity;
 
     // Signed in at Keycloak, the browser comes straight back without a reauthentication request.
     let again = oidc
@@ -166,7 +170,7 @@ async fn reauthenticates_with_max_age_zero() {
 
     // With one, Keycloak shows its form again, and the new auth_time proves it.
     let options = BeginOptions {
-        reauthenticate: true,
+        reauthenticate: Some(alice.subject),
         data: None,
     };
     let reauthentication = oidc.begin(&http, "keycloak", CALLBACK, options).await.unwrap();
@@ -178,4 +182,32 @@ async fn reauthenticates_with_max_age_zero() {
         .await
         .unwrap();
     assert!(login.reauthenticated);
+}
+
+#[tokio::test]
+#[ignore = "needs Keycloak on localhost:8080, as in CI"]
+async fn refuses_reauthentication_by_another_person() {
+    let (oidc, http) = (oidc(), http());
+    let first = oidc
+        .begin(&http, "keycloak", CALLBACK, BeginOptions::default())
+        .await
+        .unwrap();
+    let query = Browser::new().sign_in(&first.authorization_url, ALICE.0, ALICE.1).await;
+    let alice = oidc
+        .finish(&http, "keycloak", first.pending, &query)
+        .await
+        .unwrap()
+        .identity;
+
+    // Someone using Alice's session asks for a sensitive change, then signs in as themselves.
+    let options = BeginOptions {
+        reauthenticate: Some(alice.subject),
+        data: None,
+    };
+    let reauthentication = oidc.begin(&http, "keycloak", CALLBACK, options).await.unwrap();
+    let query = Browser::new()
+        .sign_in(&reauthentication.authorization_url, MALLORY.0, MALLORY.1)
+        .await;
+    let result = oidc.finish(&http, "keycloak", reauthentication.pending, &query).await;
+    assert_eq!(result.err(), Some(Error::WrongAccount));
 }

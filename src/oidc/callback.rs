@@ -14,8 +14,8 @@ pub(super) struct Callback {
     pub(super) issuer: Option<String>,
 }
 
-/// Reads the callback query. A provider error comes first, then `state` must match the pending
-/// login's, in constant time.
+/// Reads the callback query. `state` must match the pending login's, in constant time, before
+/// anything else is believed, a provider error included.
 pub(super) fn parse(query: &str, expected_state: &str) -> Result<Callback, Error> {
     let query = query.strip_prefix('?').unwrap_or(query);
     let mut parameters = HashMap::new();
@@ -24,14 +24,14 @@ pub(super) fn parse(query: &str, expected_state: &str) -> Result<Callback, Error
             return Err(Error::MalformedCallback);
         }
     }
+    let state = parameters.get("state").ok_or(Error::StateMismatch)?;
+    if !bool::from(state.as_bytes().ct_eq(expected_state.as_bytes())) {
+        return Err(Error::StateMismatch);
+    }
     if let Some(error) = parameters.get("error") {
         return Err(Error::Denied {
             error: error_code(error),
         });
-    }
-    let state = parameters.get("state").ok_or(Error::StateMismatch)?;
-    if !bool::from(state.as_bytes().ct_eq(expected_state.as_bytes())) {
-        return Err(Error::StateMismatch);
     }
     let code = parameters
         .remove("code")
@@ -43,10 +43,12 @@ pub(super) fn parse(query: &str, expected_state: &str) -> Result<Callback, Error
     })
 }
 
-/// RFC 9207: when the provider names itself in the callback, it must be the expected issuer.
-pub(super) fn check_issuer(callback: &Callback, issuer: &str) -> Result<(), Error> {
+/// RFC 9207: when the provider names itself in the callback, it must be the expected issuer, and
+/// a provider that announces it does so must do it.
+pub(super) fn check_issuer(callback: &Callback, issuer: &str, required: bool) -> Result<(), Error> {
     match &callback.issuer {
         Some(named) if named != issuer => Err(Error::IssuerMismatch),
+        None if required => Err(Error::IssuerMismatch),
         _ => Ok(()),
     }
 }
@@ -68,9 +70,15 @@ mod tests {
         let callback = parse("?state=abc&code=xyz&iss=https%3A%2F%2Fsso.example.test", "abc").unwrap();
         assert_eq!(callback.code, "xyz");
         assert_eq!(callback.issuer.as_deref(), Some("https://sso.example.test"));
-        assert!(check_issuer(&callback, "https://sso.example.test").is_ok());
+        assert!(check_issuer(&callback, "https://sso.example.test", true).is_ok());
         assert_eq!(
-            check_issuer(&callback, "https://other.example.test"),
+            check_issuer(&callback, "https://other.example.test", false),
+            Err(Error::IssuerMismatch)
+        );
+        let silent = parse("state=abc&code=xyz", "abc").unwrap();
+        assert!(check_issuer(&silent, "https://sso.example.test", false).is_ok());
+        assert_eq!(
+            check_issuer(&silent, "https://sso.example.test", true),
             Err(Error::IssuerMismatch)
         );
     }
@@ -89,6 +97,12 @@ mod tests {
 
     #[test]
     fn reports_the_provider_error_code_only() {
+        let forged = parse("error=account_suspended_call_us&state=forged", "abc");
+        assert_eq!(
+            forged.err(),
+            Some(Error::StateMismatch),
+            "no message without the right state"
+        );
         let result = parse("error=access_denied&error_description=Nope&state=abc", "abc");
         assert_eq!(
             result.err(),
