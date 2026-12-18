@@ -796,6 +796,14 @@ fn begin_checks_the_provider_and_the_callback_url() {
         Some(Error::InvalidRedirectUrl)
     );
     assert_eq!(begin("keycloak", "/login/callback"), Some(Error::InvalidRedirectUrl));
+    assert_eq!(
+        begin("keycloak", &format!("{CALLBACK}?tenant=a")),
+        Some(Error::InvalidRedirectUrl)
+    );
+    assert_eq!(
+        begin("keycloak", &format!("{CALLBACK}?")),
+        Some(Error::InvalidRedirectUrl)
+    );
     assert_eq!(begin("keycloak", "http://localhost:8787/callback"), None);
 }
 

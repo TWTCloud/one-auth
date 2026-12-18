@@ -454,7 +454,12 @@ fn is_valid_name(name: &str) -> bool {
         && characters.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
 }
 
+/// HTTPS, or HTTP to the local machine, without a fragment, and without a query, even an empty
+/// one: it would mix with the parameters the provider appends to the callback.
 fn checked_redirect_url(redirect_url: &str) -> Result<RedirectUrl, Error> {
+    if redirect_url.contains('?') {
+        return Err(Error::InvalidRedirectUrl);
+    }
     Url::parse(redirect_url)
         .ok()
         .filter(|url| fetch::is_acceptable(url, true) && url.fragment().is_none())
