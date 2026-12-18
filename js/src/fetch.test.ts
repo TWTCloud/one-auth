@@ -1,0 +1,40 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+
+import { OneAuthError } from './error.ts';
+import { getJson, isAcceptable, type Fetch } from './fetch.ts';
+
+test('loopback_rules', () => {
+  const url = (text: string) => new URL(text);
+  assert.equal(isAcceptable(url('https://sso.example.test/realms/main'), false), true);
+  assert.equal(isAcceptable(url('http://sso.example.test'), true), false);
+  assert.equal(isAcceptable(url('http://localhost:8080'), false), false);
+  assert.equal(isAcceptable(url('http://localhost:8080'), true), true);
+  assert.equal(isAcceptable(url('http://127.0.0.1:8080'), true), true);
+  assert.equal(isAcceptable(url('http://[::1]:8080'), true), true);
+  assert.equal(isAcceptable(url('http://localhost.example.test'), true), false);
+});
+
+test('redirections_are_errors', async () => {
+  let init: RequestInit | undefined;
+  const fetch: Fetch = async (_input, requestInit) => {
+    init = requestInit;
+    return new Response(null, { status: 302, headers: { location: 'https://elsewhere.example.test/keys' } });
+  };
+  await assert.rejects(
+    getJson(fetch, 'keys', 'https://sso.example.test/keys'),
+    (error) => error instanceof OneAuthError && error.code === 'status' && error.step === 'keys' && error.status === 302,
+  );
+  assert.equal(init?.redirect, 'manual');
+  assert.ok(init?.signal, 'every request has a deadline');
+});
+
+test('transport_errors_are_reported', async () => {
+  const fetch: Fetch = async () => {
+    throw new TypeError('fetch failed');
+  };
+  await assert.rejects(
+    getJson(fetch, 'keys', 'https://sso.example.test/keys'),
+    (error) => error instanceof OneAuthError && error.code === 'unreachable' && error.step === 'keys',
+  );
+});
