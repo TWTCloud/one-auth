@@ -2,7 +2,9 @@
 
 One authentication standard for Rust web applications: choosing an identity provider becomes a configuration choice, never a code change.
 
-> **Status: 0.1, not yet published on crates.io.** The standard is written down in [docs/standard.md](docs/standard.md); the scope and the decisions are in [#1](https://github.com/TWTCloud/one-auth/issues/1).
+[![crates.io](https://img.shields.io/crates/v/one-auth.svg)](https://crates.io/crates/one-auth) [![docs.rs](https://img.shields.io/docsrs/one-auth)](https://docs.rs/one-auth)
+
+The standard is written down in [docs/standard.md](docs/standard.md); the scope and the decisions are in [#1](https://github.com/TWTCloud/one-auth/issues/1).
 
 ## Three modes, the same settings in every application
 
@@ -13,6 +15,14 @@ One authentication standard for Rust web applications: choosing an identity prov
 The library returns a verified identity: issuer, subject, email, and whether the email is verified. Accounts, sessions and storage stay in the application. It depends on no web framework and no async runtime, and builds for Cloudflare Workers (`wasm32-unknown-unknown`).
 
 Built on [`openidconnect`](https://crates.io/crates/openidconnect) and [`oauth2`](https://crates.io/crates/oauth2).
+
+## Installation
+
+```sh
+cargo add one-auth
+```
+
+Releases are published by CI from a `v*` tag on `main` (`.github/workflows/release.yml`), never from a workstation.
 
 ## Settings
 
