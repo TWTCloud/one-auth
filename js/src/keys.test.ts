@@ -50,20 +50,44 @@ test('failed_refreshes_are_rate_limited_too', async () => {
   assert.equal(http.count(KEYS_URL), 2);
 });
 
-test('keys_are_fetched_again_after_a_day_and_kept_while_that_fails', async () => {
+test('keys_are_fetched_again_after_five_minutes', async () => {
   const http = new MockHttp().reply('GET', KEYS_URL, 200, jwks([await signingKey()]));
   const cache = new KeyCache(KEYS_URL, http.fetch);
-  const first = await cache.current();
-  cache.backdate(25 * HOUR);
-  http.set('GET', KEYS_URL, 500, '{}');
-  const served = await cache.current();
-  assert.equal(served.keys.length, first.keys.length, 'the old keys keep serving');
   await cache.current();
-  assert.equal(http.count(KEYS_URL), 2, 'and the provider is not asked again within a minute');
+  cache.backdate(4 * MINUTE);
+  await cache.current();
+  assert.equal(http.count(KEYS_URL), 1, 'four minutes old, the keys serve as they are');
 
   cache.backdate(2 * MINUTE);
   http.set('GET', KEYS_URL, 200, jwks([await signingKey(), await otherSigningKey()]));
   assert.equal((await cache.current()).keys.length, 2);
+  assert.equal(http.count(KEYS_URL), 2);
+});
+
+test('stale_keys_serve_while_the_provider_fails_for_a_day', async () => {
+  const http = new MockHttp().reply('GET', KEYS_URL, 200, jwks([await signingKey()]));
+  const cache = new KeyCache(KEYS_URL, http.fetch);
+  await cache.current();
+  http.set('GET', KEYS_URL, 500, '{}');
+  cache.backdate(23 * HOUR);
+  assert.equal((await cache.current()).keys.length, 1, 'the old keys keep serving');
+  await cache.current();
+  assert.equal(http.count(KEYS_URL), 2, 'and the provider is not asked again within a minute');
+});
+
+test('keys_a_day_old_are_dropped_when_the_provider_fails', async () => {
+  const http = new MockHttp().reply('GET', KEYS_URL, 200, jwks([await signingKey()]));
+  const cache = new KeyCache(KEYS_URL, http.fetch);
+  await cache.current();
+  http.set('GET', KEYS_URL, 500, '{}');
+  cache.backdate(25 * HOUR);
+  await assert.rejects(cache.current(), (error) => error instanceof OneAuthError && error.code === 'status' && error.status === 500);
+  await assert.rejects(cache.current(), (error) => error instanceof OneAuthError && error.code === 'unreachable' && error.step === 'keys');
+  assert.equal(http.count(KEYS_URL), 2);
+
+  cache.backdate(2 * MINUTE);
+  http.set('GET', KEYS_URL, 200, jwks([await signingKey()]));
+  assert.equal((await cache.current()).keys.length, 1);
 });
 
 test('unreadable_key_set_is_an_error', async () => {

@@ -1,11 +1,12 @@
-import { createLocalJWKSet, decodeProtectedHeader, errors, jwtVerify, type JSONWebKeySet, type JWTPayload } from 'jose';
+import { createLocalJWKSet, decodeProtectedHeader, errors, jwtVerify, type JSONWebKeySet, type JWK, type JWTPayload } from 'jose';
 
 import { OneAuthError } from './error.ts';
 import { sameSecret } from './oidc/callback.ts';
 import { getJson, type Fetch } from './fetch.ts';
 import { Attempts } from './retry.ts';
 
-const MAX_AGE_MS = 24 * 60 * 60 * 1000;
+const FRESH_MS = 5 * 60 * 1000;
+const STALE_LIMIT_MS = 24 * 60 * 60 * 1000;
 
 /** Tolerance on the times of a token, in seconds. */
 export const CLOCK_SKEW_S = 60;
@@ -23,9 +24,9 @@ export const ALLOWED_ALGORITHMS: readonly string[] = [
 ];
 
 /**
- * The signing keys of a provider. They are fetched again once a day, and on demand for an
- * unknown key ID, at most once a minute; while that fails, the last good keys keep serving.
- * Concurrent callers share a fetch in flight.
+ * The signing keys of a provider. They are fetched again after five minutes, and on demand for an
+ * unknown key ID, at most once a minute; while that fails, the last good keys keep serving until
+ * they are a day old. Concurrent callers share a fetch in flight.
  */
 export class KeyCache {
   readonly url: string;
@@ -41,9 +42,12 @@ export class KeyCache {
 
   async current(): Promise<JSONWebKeySet> {
     const now = Date.now();
+    if (this.#fetched !== undefined && now - this.#fetched.at >= STALE_LIMIT_MS) {
+      this.#fetched = undefined;
+    }
     const fetched = this.#fetched;
     if (fetched !== undefined) {
-      if (now - fetched.at < MAX_AGE_MS || this.#inFlight !== undefined || !this.#attempts.startRefresh(now)) {
+      if (now - fetched.at < FRESH_MS || this.#inFlight !== undefined || !this.#attempts.startRefresh(now)) {
         return fetched.keys;
       }
       return this.#load(now).catch(() => fetched.keys);
@@ -86,8 +90,9 @@ export class KeyCache {
       if (!isKeySet(body)) {
         throw new OneAuthError('unreadable', { step: 'keys' });
       }
-      this.#fetched = { keys: body, at: now };
-      return body;
+      const keys = { ...body, keys: body.keys.filter(hasAcceptedSize) };
+      this.#fetched = { keys, at: now };
+      return keys;
     } catch (error) {
       this.#attempts.failed(now);
       throw error;
@@ -183,6 +188,20 @@ function reason(error: unknown): string {
   if (error instanceof errors.JOSEAlgNotAllowed || error instanceof errors.JOSENotSupported) return 'signed with a refused algorithm';
   if (error instanceof errors.JWSSignatureVerificationFailed) return 'bad signature';
   return 'malformed';
+}
+
+const RSA_MIN_BITS = 2048;
+const RSA_MAX_BITS = 4096;
+
+/** An RSA key outside 2048 to 4096 bits is no candidate, as in the crate. */
+function hasAcceptedSize(key: JWK): boolean {
+  if (key.kty !== 'RSA') return true;
+  if (typeof key.n !== 'string') return false;
+  const modulus = Buffer.from(key.n, 'base64url');
+  const start = modulus.findIndex((byte) => byte !== 0);
+  if (start === -1) return false;
+  const bits = (modulus.length - start - 1) * 8 + (32 - Math.clz32(modulus[start]!));
+  return bits >= RSA_MIN_BITS && bits <= RSA_MAX_BITS;
 }
 
 function isKeySet(value: unknown): value is JSONWebKeySet {
