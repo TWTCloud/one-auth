@@ -1,0 +1,3 @@
+# Rust tests with no TypeScript equivalent: `module::name — reason`. scripts/parity.ts reads it.
+oidc::futures_are_send — Rust's Send bound, which has no equivalent in JavaScript
+identity::debug_hides_the_subject_and_the_email — a TypeScript Identity is a plain object the application stores; it has no Debug formatting

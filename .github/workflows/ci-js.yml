@@ -1,0 +1,93 @@
+name: ci-js
+
+# The TypeScript package in js/. It also runs on changes to the crate and the standard: a Rust
+# test added without its TypeScript twin fails the parity job.
+
+on:
+  push:
+    branches: [main]
+    paths: ['js/**', 'src/**', 'e2e/**', 'docs/standard.md', '.github/workflows/ci-js.yml']
+  pull_request:
+    paths: ['js/**', 'src/**', 'e2e/**', 'docs/standard.md', '.github/workflows/ci-js.yml']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-js-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    working-directory: js
+
+jobs:
+  js:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [24, 26]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+          cache-dependency-path: js/package-lock.json
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm audit signatures
+      - run: npm pack --dry-run
+
+  parity:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+      - name: Every Rust test has its TypeScript twin
+        run: node scripts/parity.ts
+
+  keycloak-js:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Start Keycloak with the test realm
+        run: |
+          docker run --detach --name keycloak --publish 8080:8080 \
+            --volume "$GITHUB_WORKSPACE/e2e/keycloak:/opt/keycloak/data/import:ro" \
+            quay.io/keycloak/keycloak:26.8.3@sha256:d4b6ba7b426d96b94d4b47d631d6eaa435c86a4857785491522aec92c51bc222 \
+            start-dev --import-realm
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+          cache: npm
+          cache-dependency-path: js/package-lock.json
+      - run: npm ci
+      - name: Wait for Keycloak
+        run: |
+          for _ in $(seq 90); do
+            if curl --silent --fail http://localhost:8080/realms/one-auth/.well-known/openid-configuration > /dev/null; then
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "Keycloak did not start" >&2
+          exit 1
+      - name: Sign in against Keycloak
+        run: npm run test:e2e
+      - name: Keycloak logs
+        if: failure()
+        run: docker logs keycloak

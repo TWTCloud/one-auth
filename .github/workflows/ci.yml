@@ -3,7 +3,9 @@ name: ci
 on:
   push:
     branches: [main]
+    paths-ignore: ['js/**', '.github/workflows/ci-js.yml', '.github/workflows/release-js.yml']
   pull_request:
+    paths-ignore: ['js/**', '.github/workflows/ci-js.yml', '.github/workflows/release-js.yml']
 
 permissions:
   contents: read
