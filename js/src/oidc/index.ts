@@ -1,12 +1,13 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 
+import { isObject } from '../claims.ts';
 import { OneAuthError } from '../error.ts';
 import { isAcceptable, type Fetch } from '../fetch.ts';
 import type { Identity } from '../identity.ts';
 import type { OidcSettings, ProviderSettings } from '../settings.ts';
 import { checkIssuer, parseCallback } from './callback.ts';
-import { finishOidc, isObject, type Verified } from './connect.ts';
+import { finishOidc, type Verified } from './connect.ts';
 import { Discovery } from './discovery.ts';
 import { Github } from './github.ts';
 

@@ -1,3 +1,4 @@
+import { isObject, optionalBoolean, optionalString } from '../claims.ts';
 import { OneAuthError } from '../error.ts';
 import { getJson, guardedFetch } from '../fetch.ts';
 import { normalizeEmail, type Identity } from '../identity.ts';
@@ -175,24 +176,6 @@ function readGroups(claims: Claims, name: string): string[] | undefined {
   throw new OneAuthError('invalid_groups');
 }
 
-function optionalString(value: unknown, malformed: () => OneAuthError): string | undefined {
-  if (value === undefined || value === null) return undefined;
-  if (typeof value !== 'string') throw malformed();
-  return value;
-}
-
-/** Some providers send `"true"` and `"false"` as strings. */
-function optionalBoolean(value: unknown, malformed: () => OneAuthError): boolean | undefined {
-  if (value === undefined || value === null) return undefined;
-  if (value === true || value === 'true') return true;
-  if (value === false || value === 'false') return false;
-  throw malformed();
-}
-
 function formEncoded(value: string): string {
   return new URLSearchParams({ v: value }).toString().slice(2);
-}
-
-export function isObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }

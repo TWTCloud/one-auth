@@ -1,7 +1,8 @@
+import { isObject } from '../claims.ts';
 import { OneAuthError } from '../error.ts';
 import { getJson } from '../fetch.ts';
 import { normalizeEmail, type Identity } from '../identity.ts';
-import { isObject, requestTokens, type Exchange } from './connect.ts';
+import { requestTokens, type Exchange } from './connect.ts';
 import type { Provider } from './index.ts';
 
 const GITHUB = 'https://github.com';
