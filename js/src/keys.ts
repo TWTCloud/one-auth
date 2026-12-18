@@ -119,21 +119,7 @@ export async function verifyJwt(
   refusal: 'invalid_id_token' | 'invalid_access_token',
 ): Promise<JWTPayload> {
   const invalid = (reason: string) => new OneAuthError(refusal, { reason });
-  let header: Record<string, unknown>;
-  try {
-    header = decodeProtectedHeader(token);
-  } catch {
-    throw invalid('malformed');
-  }
-  if (header.alg === 'none') {
-    throw invalid('unsigned');
-  }
-  // As openidconnect: `typ` absent or a JWT, no `cty` (nested or other content), no `crit`.
-  const type = header.typ;
-  const normalizedType = typeof type === 'string' ? (type.includes('/') ? type : `application/${type}`).toLowerCase() : undefined;
-  if ((type !== undefined && (normalizedType === undefined || !ALLOWED_TYPES.has(normalizedType))) || header.cty !== undefined || header.crit !== undefined) {
-    throw invalid('malformed');
-  }
+  checkHeader(token, invalid);
   const verify = (keySet: JSONWebKeySet) =>
     jwtVerify(token, createLocalJWKSet(keySet), {
       algorithms: [...ALLOWED_ALGORITHMS],
@@ -163,6 +149,27 @@ export async function verifyJwt(
     throw invalid('the nonce does not match');
   }
   return payload;
+}
+
+/**
+ * Refuses an unsigned token, and what openidconnect refuses in a header: a `typ` other than a
+ * JWT, a `cty` (nested or other content), a `crit`.
+ */
+export function checkHeader(token: string, invalid: (reason: string) => OneAuthError): void {
+  let header: Record<string, unknown>;
+  try {
+    header = decodeProtectedHeader(token);
+  } catch {
+    throw invalid('malformed');
+  }
+  if (header.alg === 'none') {
+    throw invalid('unsigned');
+  }
+  const type = header.typ;
+  const normalizedType = typeof type === 'string' ? (type.includes('/') ? type : `application/${type}`).toLowerCase() : undefined;
+  if ((type !== undefined && (normalizedType === undefined || !ALLOWED_TYPES.has(normalizedType))) || header.cty !== undefined || header.crit !== undefined) {
+    throw invalid('malformed');
+  }
 }
 
 function reason(error: unknown): string {

@@ -6,7 +6,7 @@ The [one-auth standard](https://github.com/TWTCloud/one-auth/blob/main/docs/stan
 - **Proxy**: trust the identity set by a declared reverse proxy, and verify the signed token of Cloudflare Access.
 - **Local accounts** stay in the application: the package reads the `local.enabled` switch and nothing more.
 
-It returns a verified identity, `{ issuer, subject, email?, emailVerified }`, and the provider's groups when asked. Accounts, sessions, rights and storage stay in the application. It works with any framework and depends only on [`jose`](https://github.com/panva/jose).
+It returns a verified identity, `{ issuer, subject, email?, emailVerified }`, and the provider's groups when asked. Accounts, sessions, rights and storage stay in the application. It works with any framework. The protocol itself, from the code exchange to the ID token and userinfo, is left to [`openid-client`](https://github.com/panva/openid-client), set as the Rust crate sets `openidconnect`; [`jose`](https://github.com/panva/jose) verifies Cloudflare Access tokens.
 
 ## Installation
 
