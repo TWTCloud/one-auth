@@ -158,7 +158,7 @@ fn finishes_a_valid_login() {
         oidc(|_| {}),
         provider(),
         BeginOptions {
-            reauthenticate: false,
+            reauthenticate: None,
             data: Some("invitation-7f3a".into()),
         },
     );
@@ -277,6 +277,19 @@ fn provider_error_is_reported() {
             error: "access_denied".into()
         })
     );
+}
+
+#[test]
+fn iss_parameter_is_required_when_announced() {
+    let mut document = discovery(ISSUER);
+    document["authorization_response_iss_parameter_supported"] = json!(true);
+    let flow = Flow::start(oidc(|_| {}), provider_with(&document), BeginOptions::default());
+    assert_eq!(flow.finish().err(), Some(Error::IssuerMismatch));
+    assert_eq!(flow.http.count(TOKEN), 0);
+    flow.token_reply(Some(&sign(flow.claims(), signing_key())));
+    let iss: String = url::form_urlencoded::byte_serialize(ISSUER.as_bytes()).collect();
+    let query = format!("{}&iss={iss}", flow.callback());
+    assert!(flow.finish_with(flow.begin.pending.clone(), &query).is_ok());
 }
 
 #[test]
@@ -421,6 +434,26 @@ fn userinfo_about_another_subject_is_refused() {
 }
 
 #[test]
+fn explicit_unverified_email_stands_when_userinfo_is_silent() {
+    let flow = Flow::start(
+        oidc(|provider| provider.assume_email_verified = true),
+        provider(),
+        BeginOptions::default(),
+    );
+    let claims = flow.claims().set_email(None).set_email_verified(Some(false));
+    flow.http.push(
+        Method::GET,
+        USERINFO,
+        200,
+        "application/json",
+        &json!({"sub": SUBJECT, "email": "jane@example.test"}).to_string(),
+    );
+    let identity = flow.finish_signed(claims).unwrap().identity;
+    assert_eq!(identity.email.as_deref(), Some("jane@example.test"));
+    assert!(!identity.email_verified);
+}
+
+#[test]
 fn assume_email_verified_applies_only_when_absent() {
     let mut document = discovery(ISSUER);
     document.as_object_mut().unwrap().remove("userinfo_endpoint");
@@ -448,7 +481,7 @@ fn assume_email_verified_applies_only_when_absent() {
 #[test]
 fn reauthentication_adds_prompt_and_max_age() {
     let options = BeginOptions {
-        reauthenticate: true,
+        reauthenticate: Some(SUBJECT.into()),
         data: None,
     };
     let flow = Flow::start(oidc(|_| {}), provider(), options);
@@ -464,9 +497,20 @@ fn reauthentication_adds_prompt_and_max_age() {
 }
 
 #[test]
+fn reauthentication_of_another_person_is_refused() {
+    let options = BeginOptions {
+        reauthenticate: Some("the-signed-in-person".into()),
+        data: None,
+    };
+    let flow = Flow::start(oidc(|_| {}), provider(), options);
+    let someone_else = flow.claims().set_auth_time(Some(Utc::now()));
+    assert_eq!(flow.finish_signed(someone_else).err(), Some(Error::WrongAccount));
+}
+
+#[test]
 fn reauthentication_without_auth_time_is_refused() {
     let options = BeginOptions {
-        reauthenticate: true,
+        reauthenticate: Some(SUBJECT.into()),
         data: None,
     };
     let flow = Flow::start(oidc(|_| {}), provider(), options);
@@ -479,7 +523,7 @@ fn reauthentication_without_auth_time_is_refused() {
 #[test]
 fn old_auth_time_is_refused() {
     let options = BeginOptions {
-        reauthenticate: true,
+        reauthenticate: Some(SUBJECT.into()),
         data: None,
     };
     let flow = Flow::start(oidc(|_| {}), provider(), options);
@@ -802,9 +846,35 @@ mod github_flow {
     }
 
     #[test]
+    fn github_names_its_authorization_server_in_iss() {
+        let oidc = github_oidc(None);
+        let http = MockHttp::new()
+            .reply(Method::GET, USER, 200, r#"{"id": 583231}"#)
+            .reply(Method::GET, EMAILS, 200, "[]");
+        token_reply(&http, TOKEN);
+        let begin = |http: &MockHttp| block_on(oidc.begin(http, "github", CALLBACK, BeginOptions::default())).unwrap();
+
+        let identity_issuer = begin(&http);
+        let query = format!(
+            "state={}&code=gh-code&iss=https%3A%2F%2Fgithub.com",
+            identity_issuer.pending.state
+        );
+        let result = block_on(oidc.finish(&http, "github", identity_issuer.pending, &query));
+        assert_eq!(result.err(), Some(Error::IssuerMismatch));
+
+        let authorization_server = begin(&http);
+        let query = format!(
+            "state={}&code=gh-code&iss=https%3A%2F%2Fgithub.com%2Flogin%2Foauth",
+            authorization_server.pending.state
+        );
+        let login = block_on(oidc.finish(&http, "github", authorization_server.pending, &query)).unwrap();
+        assert_eq!(login.identity.issuer, "https://github.com");
+    }
+
+    #[test]
     fn github_refuses_reauthentication() {
         let options = BeginOptions {
-            reauthenticate: true,
+            reauthenticate: Some("583231".into()),
             data: None,
         };
         let result = block_on(github_oidc(None).begin(&MockHttp::new(), "github", CALLBACK, options));

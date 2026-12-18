@@ -87,9 +87,10 @@ pub struct ProviderInfo<'a> {
 /// Options of a sign-in.
 #[derive(Debug, Clone, Default)]
 pub struct BeginOptions {
-    /// Ask the provider to authenticate the person again (`prompt=login`, `max_age=0`), before a
-    /// sensitive change.
-    pub reauthenticate: bool,
+    /// Ask the provider to authenticate the person signed in again (`prompt=login`, `max_age=0`),
+    /// before a sensitive change: give the subject of their identity at this provider. `finish`
+    /// then refuses anyone else, and an authentication that is not recent.
+    pub reauthenticate: Option<String>,
     /// A value carried through the round trip, such as an invitation token or a page to return
     /// to. It comes back in [`Login::data`].
     pub data: Option<String>,
@@ -120,8 +121,8 @@ pub struct PendingLogin {
     pkce_verifier: String,
     redirect_url: String,
     started_at: i64,
-    #[serde(default)]
-    reauthenticate: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reauthenticate: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     data: Option<String>,
 }
@@ -134,7 +135,7 @@ pub struct Login {
     /// When the person last authenticated at the provider, in seconds since the Unix epoch, when
     /// the provider says.
     pub auth_time: Option<i64>,
-    /// Whether this sign-in proved a fresh authentication, as asked by
+    /// Whether this sign-in proved a fresh authentication of the person named in
     /// [`BeginOptions::reauthenticate`].
     pub reauthenticated: bool,
     /// The value given in [`BeginOptions::data`].
@@ -197,14 +198,14 @@ impl Oidc {
                     )
                     .set_pkce_challenge(challenge)
                     .add_scopes(provider.scopes.iter().cloned());
-                if options.reauthenticate {
+                if options.reauthenticate.is_some() {
                     request = request.add_prompt(CoreAuthPrompt::Login).set_max_age(Duration::ZERO);
                 }
                 let (url, state, nonce) = request.url();
                 (url, state, Some(nonce))
             }
             Protocol::Github(github) => {
-                if options.reauthenticate {
+                if options.reauthenticate.is_some() {
                     return Err(Error::ReauthenticationUnsupported);
                 }
                 let (url, state) = github.authorize_url(provider, redirect_url.clone(), challenge);
@@ -251,7 +252,7 @@ impl Oidc {
         let (identity, auth_time) = match &provider.protocol {
             Protocol::OpenIdConnect(discovery) => {
                 let discovered = discovery.get(http).await?;
-                callback::check_issuer(&callback, discovered.issuer.as_str())?;
+                callback::check_issuer(&callback, discovered.issuer.as_str(), discovered.requires_issuer)?;
                 let exchange = connect::Exchange {
                     code: callback.code,
                     verifier,
@@ -259,12 +260,19 @@ impl Oidc {
                     nonce: Nonce::new(pending.nonce.ok_or(Error::InvalidIdToken {
                         reason: "the pending login has no nonce",
                     })?),
-                    reauthenticated_since: pending.reauthenticate.then_some(started_at),
+                    reauthentication: pending.reauthenticate.clone().map(|subject| connect::Reauthentication {
+                        subject,
+                        since: started_at,
+                    }),
                 };
                 connect::finish(provider, &discovered, http, exchange).await?
             }
             Protocol::Github(github) => {
-                callback::check_issuer(&callback, github.issuer())?;
+                if pending.reauthenticate.is_some() {
+                    return Err(Error::ReauthenticationUnsupported);
+                }
+                // GitHub announces RFC 9207 but has not deployed it everywhere: checked when sent.
+                callback::check_issuer(&callback, github.authorization_server(), false)?;
                 let identity = github
                     .finish(provider, http, callback.code, verifier, redirect_url)
                     .await?;
@@ -274,7 +282,7 @@ impl Oidc {
         Ok(Login {
             identity,
             auth_time: auth_time.map(|auth_time| auth_time.timestamp()),
-            reauthenticated: pending.reauthenticate,
+            reauthenticated: pending.reauthenticate.is_some(),
             data: pending.data,
         })
     }
@@ -388,7 +396,7 @@ impl fmt::Debug for PendingLogin {
         f.debug_struct("PendingLogin")
             .field("provider", &self.provider)
             .field("started_at", &self.started_at)
-            .field("reauthenticate", &self.reauthenticate)
+            .field("reauthenticate", &self.reauthenticate.is_some())
             .finish_non_exhaustive()
     }
 }
