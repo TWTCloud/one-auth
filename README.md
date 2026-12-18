@@ -1,19 +1,16 @@
-# twt-auth
+# one-auth
 
-Sign in with OpenID Connect and OAuth2 providers from Rust web applications.
+One authentication standard for Rust web applications: choosing an identity provider becomes a configuration choice, never a code change.
 
-> **Status: design.** There is no code yet. The scope and the open decisions are in [#1](https://github.com/TWTCloud/twt-auth/issues/1).
+> **Status: design.** There is no code yet. The scope and the open decisions are in [#1](https://github.com/TWTCloud/one-auth/issues/1).
 
-## What it will do
+## Three modes, the same settings in every application
 
-- One implementation for any OpenID Connect provider: Keycloak, Authentik, Authelia, Cloudflare Access, Google, Microsoft Entra ID, GitLab.
-- Sign-in with GitHub, which uses OAuth2.
-- The round trip with the provider: authorization URL, PKCE, a login bound to the browser that started it, checks on the callback, and a normalized identity (issuer, subject, email, and whether the email is verified).
-- No web framework dependency: the application provides the HTTP client.
+- **OIDC**: sign in through any OpenID Connect provider (Authentik, Keycloak, Authelia, Cloudflare Access, Google, Microsoft Entra ID, GitLab…), plus GitHub, which uses OAuth2.
+- **Proxy**: trust the identity set by a declared reverse proxy (Authelia, Authentik, oauth2-proxy), and verify the signed token of Cloudflare Access.
+- **Local accounts**: password and TOTP, for installs without an identity provider and as a break-glass account (later).
 
-## What it will not do
-
-Sessions, account storage, roles, SAML, SCIM, or acting as an identity provider. Those stay in the application.
+The library returns a verified identity: issuer, subject, email, and whether the email is verified. Accounts, sessions and storage stay in the application. It does not depend on a web framework or on a specific async runtime, and targets Cloudflare Workers too.
 
 Built on [`openidconnect`](https://crates.io/crates/openidconnect) and [`oauth2`](https://crates.io/crates/oauth2).
 
