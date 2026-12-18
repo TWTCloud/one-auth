@@ -7,7 +7,7 @@ use std::sync::{Mutex, OnceLock};
 
 use chrono::{TimeDelta, Utc};
 use http::header::CONTENT_TYPE;
-use http::{Method, Response};
+use http::{HeaderMap, Method, Response};
 use oauth2::{AsyncHttpClient, HttpRequest, HttpResponse};
 use openidconnect::core::{
     CoreIdToken, CoreIdTokenClaims, CoreJsonWebKey, CoreJwsSigningAlgorithm, CoreRsaPrivateSigningKey,
@@ -93,8 +93,11 @@ pub(crate) struct MockHttp {
 }
 
 /// A request the mock received.
-struct Recorded {
-    url: String,
+#[derive(Clone)]
+pub(crate) struct Recorded {
+    pub(crate) url: String,
+    pub(crate) headers: HeaderMap,
+    pub(crate) body: String,
 }
 
 impl MockHttp {
@@ -105,17 +108,12 @@ impl MockHttp {
     /// Answers `method url` with `status` and a JSON `body`. Several replies to the same request
     /// are given in order, the last one repeating.
     pub(crate) fn reply(self, method: Method, url: &str, status: u16, body: &str) -> Self {
-        self.reply_with_type(method, url, status, "application/json", body)
+        self.push(method, url, status, "application/json", body);
+        self
     }
 
-    pub(crate) fn reply_with_type(
-        self,
-        method: Method,
-        url: &str,
-        status: u16,
-        content_type: &'static str,
-        body: &str,
-    ) -> Self {
+    /// Adds a reply to a mock already in use.
+    pub(crate) fn push(&self, method: Method, url: &str, status: u16, content_type: &'static str, body: &str) {
         self.replies
             .lock()
             .unwrap()
@@ -126,7 +124,6 @@ impl MockHttp {
                 content_type,
                 body: body.into(),
             });
-        self
     }
 
     /// How many requests were sent to `url`.
@@ -134,10 +131,25 @@ impl MockHttp {
         self.requests.lock().unwrap().iter().filter(|r| r.url == url).count()
     }
 
+    /// The last request sent to `url`.
+    pub(crate) fn last(&self, url: &str) -> Recorded {
+        let requests = self.requests.lock().unwrap();
+        requests
+            .iter()
+            .rev()
+            .find(|r| r.url == url)
+            .cloned()
+            .expect("a request")
+    }
+
     fn answer(&self, request: HttpRequest) -> Result<HttpResponse, io::Error> {
-        let (parts, _body) = request.into_parts();
+        let (parts, body) = request.into_parts();
         let url = parts.uri.to_string();
-        self.requests.lock().unwrap().push(Recorded { url: url.clone() });
+        self.requests.lock().unwrap().push(Recorded {
+            url: url.clone(),
+            headers: parts.headers,
+            body: String::from_utf8(body).expect("UTF-8 body"),
+        });
         let mut replies = self.replies.lock().unwrap();
         let queue = replies
             .get_mut(&(parts.method, url))

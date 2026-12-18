@@ -2,7 +2,7 @@
 
 One authentication standard for Rust web applications: choosing an identity provider becomes a configuration choice, never a code change.
 
-> **Status: in development, not yet published.** The settings and the `proxy` module are implemented; the `oidc` module comes next. The standard is written down in [docs/standard.md](docs/standard.md); the scope and the decisions are in [#1](https://github.com/TWTCloud/one-auth/issues/1).
+> **Status: in development, not yet published.** The settings and the `oidc` and `proxy` modules are implemented; the Keycloak end-to-end test and the provider guides come next. The standard is written down in [docs/standard.md](docs/standard.md); the scope and the decisions are in [#1](https://github.com/TWTCloud/one-auth/issues/1).
 
 ## Three modes, the same settings in every application
 

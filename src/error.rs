@@ -34,6 +34,47 @@ pub enum Error {
         /// The request whose response could not be read.
         step: Step,
     },
+    /// A discovered endpoint is not HTTPS, nor loopback HTTP for a loopback issuer.
+    InsecureUrl {
+        /// The request that gave the URL.
+        step: Step,
+    },
+    /// The discovery document, or the `iss` parameter of the callback, names another issuer.
+    IssuerMismatch,
+    /// No provider is configured under this name.
+    UnknownProvider,
+    /// The callback URL is neither HTTPS nor HTTP to the local machine.
+    InvalidRedirectUrl,
+    /// The callback is for another provider than the pending login.
+    ProviderMismatch,
+    /// The pending login is more than 10 minutes old.
+    LoginExpired,
+    /// The callback's `state` is not the pending login's: the sign-in was started in another
+    /// browser, or the link was tampered with.
+    StateMismatch,
+    /// The callback repeats a parameter, or has no `code`.
+    MalformedCallback,
+    /// The provider sent an error back to the callback, such as `access_denied`.
+    Denied {
+        /// The OAuth2 error code.
+        error: String,
+    },
+    /// The provider refused the authorization code, for instance because it was already used.
+    TokenRefused {
+        /// The OAuth2 error code, when the provider gave one.
+        error: Option<String>,
+    },
+    /// The ID token is invalid.
+    InvalidIdToken {
+        /// What is wrong with it.
+        reason: &'static str,
+    },
+    /// The userinfo endpoint answered about another subject than the ID token's.
+    SubjectMismatch,
+    /// The provider cannot reauthenticate: GitHub.
+    ReauthenticationUnsupported,
+    /// Reauthentication was asked, but the provider did not prove a recent authentication.
+    ReauthenticationNotProven,
     /// A trusted proxy sent a duplicated or malformed identity header.
     MalformedHeader,
     /// The Cloudflare Access token is invalid.
@@ -47,8 +88,18 @@ pub enum Error {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Step {
+    /// Reading the provider's discovery document.
+    Discovery,
     /// Fetching the keys that sign tokens.
     Keys,
+    /// Exchanging the authorization code for tokens.
+    Token,
+    /// Reading the userinfo endpoint.
+    UserInfo,
+    /// Reading the GitHub user.
+    GitHubUser,
+    /// Reading the GitHub user's emails.
+    GitHubEmails,
 }
 
 impl Error {
@@ -67,6 +118,25 @@ impl fmt::Display for Error {
             Self::Unreachable { step, message } => write!(f, "{step} failed: {message}"),
             Self::Status { step, status } => write!(f, "{step} failed with HTTP status {status}"),
             Self::Unreadable { step } => write!(f, "{step} returned an unreadable response"),
+            Self::InsecureUrl { step } => write!(f, "{step} gave a URL that is not HTTPS"),
+            Self::IssuerMismatch => f.write_str("the provider answered for another issuer"),
+            Self::UnknownProvider => f.write_str("no provider is configured under this name"),
+            Self::InvalidRedirectUrl => f.write_str("the callback URL must be HTTPS, or HTTP to the local machine"),
+            Self::ProviderMismatch => f.write_str("the callback is for another provider than the pending login"),
+            Self::LoginExpired => f.write_str("the sign-in was started more than 10 minutes ago"),
+            Self::StateMismatch => {
+                f.write_str("the callback does not match the pending login, started in another browser")
+            }
+            Self::MalformedCallback => f.write_str("the callback is malformed"),
+            Self::Denied { error } => write!(f, "the provider refused the sign-in: {error}"),
+            Self::TokenRefused { error: Some(error) } => {
+                write!(f, "the provider refused the authorization code: {error}")
+            }
+            Self::TokenRefused { error: None } => f.write_str("the provider refused the authorization code"),
+            Self::InvalidIdToken { reason } => write!(f, "the ID token is invalid: {reason}"),
+            Self::SubjectMismatch => f.write_str("the userinfo endpoint answered about another subject"),
+            Self::ReauthenticationUnsupported => f.write_str("this provider cannot reauthenticate"),
+            Self::ReauthenticationNotProven => f.write_str("the provider did not prove a recent authentication"),
             Self::MalformedHeader => f.write_str("the proxy sent a duplicated or malformed identity header"),
             Self::InvalidAccessToken { reason } => write!(f, "the Cloudflare Access token is invalid: {reason}"),
         }
@@ -76,7 +146,12 @@ impl fmt::Display for Error {
 impl fmt::Display for Step {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
+            Self::Discovery => "reading the discovery document",
             Self::Keys => "fetching the signing keys",
+            Self::Token => "exchanging the authorization code",
+            Self::UserInfo => "reading userinfo",
+            Self::GitHubUser => "reading the GitHub user",
+            Self::GitHubEmails => "reading the GitHub emails",
         })
     }
 }
