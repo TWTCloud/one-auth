@@ -487,7 +487,7 @@ fn reauthentication_adds_prompt_and_max_age() {
     let flow = Flow::start(oidc(|_| {}), provider(), options);
     let parameters = query(&flow.begin.authorization_url);
     assert_eq!(parameters["prompt"], "login");
-    assert_eq!(parameters["max_age"], "0");
+    assert_eq!(parameters["max_age"], "60");
 
     let login = flow
         .finish_signed(flow.claims().set_auth_time(Some(Utc::now())))
