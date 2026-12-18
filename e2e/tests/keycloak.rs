@@ -147,7 +147,7 @@ async fn refuses_a_tampered_nonce() {
 
 #[tokio::test]
 #[ignore = "needs Keycloak on localhost:8080, as in CI"]
-async fn reauthenticates_with_max_age_zero() {
+async fn reauthenticates_with_prompt_login() {
     let (oidc, http, browser) = (oidc(), http(), Browser::new());
     let first = oidc
         .begin(&http, "keycloak", CALLBACK, BeginOptions::default())

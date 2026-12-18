@@ -117,7 +117,7 @@ Rules:
 1. The application asks to sign in with a provider name and its callback URL. It may ask for reauthentication, and give a value to carry through the round trip, such as an invitation token or a page to return to.
 2. Discovery reads `{issuer}/.well-known/openid-configuration`. The document's `issuer` must equal the configured issuer. A difference of one trailing slash is tolerated, since Authentik's issuers end with `/`, and the document's value is then used. Discovery is cached for 24 hours; while the provider fails, the last good document keeps serving.
 3. The issuer and every endpoint (authorization, token, userinfo, keys) must be HTTPS. Plain HTTP is accepted only for a loopback issuer (`localhost`, `127.0.0.1`, `[::1]`) whose endpoints are loopback too, for tests.
-4. The authorization request carries `response_type=code`, `client_id`, `redirect_uri`, `scope` (`openid` plus the configured scopes), `state`, `nonce`, and `code_challenge` with `code_challenge_method=S256`. Reauthentication adds `prompt=login` and `max_age=0`.
+4. The authorization request carries `response_type=code`, `client_id`, `redirect_uri`, `scope` (`openid` plus the configured scopes), `state`, `nonce`, and `code_challenge` with `code_challenge_method=S256`. Reauthentication adds `prompt=login` and `max_age=60`.
 5. The application keeps the pending login (see below) and redirects the browser.
 
 ### Callback
@@ -147,7 +147,7 @@ Rules:
 
 ### Reauthentication
 
-Before a sensitive change, the application can send the person back to the provider with `prompt=login` and `max_age=0`, naming the subject of the person signed in. The result is accepted only if the ID token's `sub` is that subject, since the provider's form lets anyone sign in, and if its `auth_time` is no earlier than 60 seconds before the request started. A missing `auth_time` is a refusal. Support depends on the provider. GitHub has no reauthentication: the request is refused before any redirection.
+Before a sensitive change, the application can send the person back to the provider with `prompt=login` and `max_age=60`, naming the subject of the person signed in. `prompt=login` forces the new authentication, and `max_age` makes `auth_time` mandatory; it is not 0, which some providers mishandle (Authelia up to 4.39.28 loops on it). The result is accepted only if the ID token's `sub` is that subject, since the provider's form lets anyone sign in, and if its `auth_time` is no earlier than 60 seconds before the request started. A missing `auth_time` is a refusal. Support depends on the provider. GitHub has no reauthentication: the request is refused before any redirection.
 
 ### GitHub
 

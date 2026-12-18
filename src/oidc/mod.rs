@@ -54,6 +54,11 @@ const LIFETIME: TimeDelta = TimeDelta::minutes(10);
 
 const MAX_NAME_LENGTH: usize = 32;
 
+/// `max_age` of a reauthentication. `prompt=login` forces the new authentication; `max_age` makes
+/// `auth_time` mandatory. Not 0: Authelia up to 4.39.28 loops on `max_age=0`, and Entra ID is
+/// reported to cap the token's expiry at `auth_time + max_age`.
+const REAUTHENTICATION_MAX_AGE: Duration = Duration::from_secs(60);
+
 /// The OIDC mode, built from the `auth.oidc` settings. Keep one for the life of the application:
 /// it caches each provider's discovery document and keys.
 pub struct Oidc {
@@ -87,7 +92,7 @@ pub struct ProviderInfo<'a> {
 /// Options of a sign-in.
 #[derive(Debug, Clone, Default)]
 pub struct BeginOptions {
-    /// Ask the provider to authenticate the person signed in again (`prompt=login`, `max_age=0`),
+    /// Ask the provider to authenticate the person signed in again (`prompt=login`, `max_age=60`),
     /// before a sensitive change: give the subject of their identity at this provider. `finish`
     /// then refuses anyone else, and an authentication that is not recent.
     pub reauthenticate: Option<String>,
@@ -199,7 +204,9 @@ impl Oidc {
                     .set_pkce_challenge(challenge)
                     .add_scopes(provider.scopes.iter().cloned());
                 if options.reauthenticate.is_some() {
-                    request = request.add_prompt(CoreAuthPrompt::Login).set_max_age(Duration::ZERO);
+                    request = request
+                        .add_prompt(CoreAuthPrompt::Login)
+                        .set_max_age(REAUTHENTICATION_MAX_AGE);
                 }
                 let (url, state, nonce) = request.url();
                 (url, state, Some(nonce))
