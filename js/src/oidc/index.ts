@@ -136,7 +136,11 @@ export class Oidc {
         url.searchParams.set('max_age', String(REAUTHENTICATION_MAX_AGE_S));
       }
     } else {
-      throw new Error('GitHub sign-in comes with task 7');
+      if (options.reauthenticate !== undefined) {
+        throw new OneAuthError('reauthentication_unsupported');
+      }
+      url = new URL(chosen.protocol.github.authorizeUrl);
+      if (chosen.scopes.length > 0) url.searchParams.set('scope', chosen.scopes.join(' '));
     }
     url.searchParams.set('response_type', 'code');
     url.searchParams.set('client_id', chosen.clientId);
@@ -191,7 +195,11 @@ export class Oidc {
       if (stored.reauthenticate !== undefined) {
         throw new OneAuthError('reauthentication_unsupported');
       }
-      throw new Error('GitHub sign-in comes with task 7');
+      const github = chosen.protocol.github;
+      // GitHub announces RFC 9207 but has not deployed it everywhere: checked when sent.
+      checkIssuer(callback, github.authorizationServer(), false);
+      const exchange = { code: callback.code, verifier: stored.pkce_verifier, redirectUrl: stored.redirect_url };
+      verified = { identity: await github.finish(chosen, exchange), groups: [] };
     }
     const login: Login = {
       identity: verified.identity,

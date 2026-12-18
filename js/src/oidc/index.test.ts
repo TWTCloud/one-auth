@@ -666,3 +666,125 @@ test('tolerates_a_missing_trailing_slash', async () => {
   const login = await flow.finishSigned({ ...claims(issuer, CLIENT_ID, SUBJECT), nonce: flow.begin.pending.nonce, email_verified: true });
   assert.equal(login.identity.issuer, issuer);
 });
+
+const GH_AUTHORIZE = 'https://github.com/login/oauth/authorize';
+const GH_TOKEN = 'https://github.com/login/oauth/access_token';
+const GH_USER = 'https://api.github.com/user';
+const GH_EMAILS = 'https://api.github.com/user/emails';
+const GH_CALLBACK = 'https://app.example.test/login/oidc/github/callback';
+
+function githubOidc(http: MockHttp, issuer?: string): Promise<Oidc> {
+  const github: ProviderSettings = {
+    name: 'github',
+    kind: 'github',
+    clientId: 'Ov23liExample',
+    clientSecret: new Secret('github-s3cret'),
+    assumeEmailVerified: false,
+  };
+  if (issuer !== undefined) github.issuer = issuer;
+  return Oidc.create({ providers: [github] }, { fetch: http.fetch });
+}
+
+function githubTokenReply(http: MockHttp, url: string): void {
+  http.push('POST', url, 200, 'application/json', '{"access_token":"gho_example","token_type":"bearer","scope":"user:email"}');
+}
+
+test('github_identity_uses_numeric_id_and_primary_verified_email', async () => {
+  const http = new MockHttp()
+    .reply('GET', GH_USER, 200, '{"id": 583231, "login": "octocat"}')
+    .reply(
+      'GET',
+      GH_EMAILS,
+      200,
+      '[{"email":"old@example.test","primary":false,"verified":true},{"email":"Octo.Cat@Example.test","primary":true,"verified":true}]',
+    );
+  const oidc = await githubOidc(http);
+  const begin = await oidc.begin('github', GH_CALLBACK);
+  const parameters = query(begin.authorizationUrl);
+  assert.ok(begin.authorizationUrl.startsWith(GH_AUTHORIZE));
+  assert.equal(parameters.scope, 'user:email');
+  assert.equal(parameters.state, begin.pending.state);
+  assert.equal(parameters.code_challenge_method, 'S256');
+  assert.equal(begin.pending.nonce, undefined);
+
+  githubTokenReply(http, GH_TOKEN);
+  const login = await oidc.finish('github', begin.pending, `state=${begin.pending.state}&code=gh-code`);
+  assert.equal(login.identity.issuer, 'https://github.com');
+  assert.equal(login.identity.subject, '583231');
+  assert.equal(login.identity.email, 'octo.cat@example.test');
+  assert.ok(login.identity.emailVerified);
+  assert.equal(login.authTime, undefined);
+  assert.deepEqual(login.groups, []);
+
+  const tokenRequest = http.last(GH_TOKEN);
+  assert.ok(tokenRequest.body.includes('client_secret=github-s3cret'));
+  assert.ok(tokenRequest.body.includes('code_verifier='));
+  const userRequest = http.last(GH_USER);
+  assert.equal(userRequest.headers.get('authorization'), 'Bearer gho_example');
+  assert.equal(userRequest.headers.get('user-agent'), 'one-auth');
+});
+
+test('unverified_or_missing_email_is_not_verified', async () => {
+  const http = new MockHttp().reply('GET', GH_USER, 200, '{"id": 1}').reply('GET', GH_EMAILS, 404, '{"message":"Not Found"}');
+  const oidc = await githubOidc(http);
+  const begin = await oidc.begin('github', GH_CALLBACK);
+  githubTokenReply(http, GH_TOKEN);
+  const login = await oidc.finish('github', begin.pending, `state=${begin.pending.state}&code=gh-code`);
+  assert.equal(login.identity.email, undefined);
+  assert.ok(!login.identity.emailVerified);
+});
+
+test('github_error_with_a_success_status_is_a_refusal', async () => {
+  const http = new MockHttp();
+  const oidc = await githubOidc(http);
+  const begin = await oidc.begin('github', GH_CALLBACK);
+  http.push(
+    'POST',
+    GH_TOKEN,
+    200,
+    'application/json',
+    '{"error":"bad_verification_code","error_description":"The code passed is incorrect or expired."}',
+  );
+  await assert.rejects(
+    oidc.finish('github', begin.pending, `state=${begin.pending.state}&code=gh-code`),
+    (error) => error instanceof OneAuthError && error.code === 'token_refused' && error.error === 'bad_verification_code',
+  );
+});
+
+test('github_names_its_authorization_server_in_iss', async () => {
+  const http = new MockHttp().reply('GET', GH_USER, 200, '{"id": 583231}').reply('GET', GH_EMAILS, 200, '[]');
+  githubTokenReply(http, GH_TOKEN);
+  const oidc = await githubOidc(http);
+
+  const identityIssuer = await oidc.begin('github', GH_CALLBACK);
+  await assert.rejects(
+    oidc.finish('github', identityIssuer.pending, `state=${identityIssuer.pending.state}&code=gh-code&iss=https%3A%2F%2Fgithub.com`),
+    refusal('issuer_mismatch'),
+  );
+
+  const authorizationServer = await oidc.begin('github', GH_CALLBACK);
+  const login = await oidc.finish(
+    'github',
+    authorizationServer.pending,
+    `state=${authorizationServer.pending.state}&code=gh-code&iss=https%3A%2F%2Fgithub.com%2Flogin%2Foauth`,
+  );
+  assert.equal(login.identity.issuer, 'https://github.com');
+});
+
+test('github_refuses_reauthentication', async () => {
+  const oidc = await githubOidc(new MockHttp());
+  await assert.rejects(oidc.begin('github', GH_CALLBACK, { reauthenticate: '583231' }), refusal('reauthentication_unsupported'));
+});
+
+test('github_enterprise_uses_api_v3', async () => {
+  const http = new MockHttp()
+    .reply('GET', 'https://github.example.test/api/v3/user', 200, '{"id": 42}')
+    .reply('GET', 'https://github.example.test/api/v3/user/emails', 200, '[]');
+  const oidc = await githubOidc(http, 'https://github.example.test/');
+  const begin = await oidc.begin('github', GH_CALLBACK);
+  assert.ok(begin.authorizationUrl.startsWith('https://github.example.test/login/oauth/authorize?'));
+  githubTokenReply(http, 'https://github.example.test/login/oauth/access_token');
+  const login = await oidc.finish('github', begin.pending, `state=${begin.pending.state}&code=gh-code`);
+  assert.equal(login.identity.issuer, 'https://github.example.test');
+  assert.equal(login.identity.subject, '42');
+});
