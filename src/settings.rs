@@ -67,6 +67,10 @@ pub struct ProviderSettings {
     /// Treat the email as verified when the provider says nothing about it.
     #[serde(default)]
     pub assume_email_verified: bool,
+    /// Top-level claim holding the person's groups, read from the ID token, then from userinfo.
+    /// Unset: groups are not read. OpenID Connect only.
+    #[serde(default)]
+    pub groups_claim: Option<String>,
 }
 
 /// The protocol a provider speaks.
@@ -191,6 +195,7 @@ impl AuthSettings {
                 label: vars.get(&key("LABEL")),
                 scopes: vars.list(&key("SCOPES"))?,
                 assume_email_verified: vars.boolean(&key("ASSUME_EMAIL_VERIFIED"))?.unwrap_or(false),
+                groups_claim: vars.get(&key("GROUPS_CLAIM")),
                 name,
             });
         }
@@ -301,7 +306,8 @@ mod tests {
                     "client_secret_file": "/run/secrets/keycloak",
                     "label": "Keycloak",
                     "scopes": ["openid", "email", "profile"],
-                    "assume_email_verified": true
+                    "assume_email_verified": true,
+                    "groups_claim": "roles"
                 },
                 {
                     "name": "my-git",
@@ -332,6 +338,7 @@ mod tests {
         ("AUTH_OIDC_KEYCLOAK_LABEL", "Keycloak"),
         ("AUTH_OIDC_KEYCLOAK_SCOPES", "openid,email,profile"),
         ("AUTH_OIDC_KEYCLOAK_ASSUME_EMAIL_VERIFIED", "true"),
+        ("AUTH_OIDC_KEYCLOAK_GROUPS_CLAIM", "roles"),
         ("AUTH_OIDC_MY_GIT_KIND", "github"),
         ("AUTH_OIDC_MY_GIT_CLIENT_ID", "gh-app"),
         ("AUTH_OIDC_MY_GIT_CLIENT_SECRET", "s3cret-value"),
@@ -375,8 +382,10 @@ mod tests {
             Some(&["openid".into(), "email".into(), "profile".into()][..])
         );
         assert!(keycloak.assume_email_verified);
+        assert_eq!(keycloak.groups_claim.as_deref(), Some("roles"));
         let github = &settings.oidc.providers[1];
         assert_eq!(github.kind, ProviderKind::Github);
+        assert_eq!(github.groups_claim, None);
         assert_eq!(github.client_secret.as_ref().map(Secret::expose), Some("s3cret-value"));
         assert_eq!(
             settings.proxy.trusted_networks,

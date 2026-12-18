@@ -10,7 +10,7 @@ An application authenticates people in one or more of three modes:
 2. **Proxy**: trust the identity set by a declared reverse proxy, or verify the signed token of Cloudflare Access.
 3. **Local accounts**: password and TOTP, managed by the application.
 
-A sign-in produces an **identity**: issuer, subject, email, and whether the email is verified. The application links the identity to its own account, opens its own session and keeps its own records. The standard covers none of that.
+A sign-in produces an **identity**: issuer, subject, email, and whether the email is verified. An OIDC sign-in can also pass on the person's **groups**, as the provider sends them, when the application asks for them. The application links the identity to its own account, grants rights from the groups, opens its own session and keeps its own records. The standard covers none of that.
 
 ## Settings
 
@@ -76,6 +76,7 @@ AUTH_LOCAL_ENABLED=true
 | `auth.oidc.providers[].label` | `AUTH_OIDC_<NAME>_LABEL` | Text of the sign-in button; defaults to the name |
 | `auth.oidc.providers[].scopes` | `AUTH_OIDC_<NAME>_SCOPES` (comma-separated) | Defaults to `openid,email`, or `user:email` for GitHub |
 | `auth.oidc.providers[].assume_email_verified` | `AUTH_OIDC_<NAME>_ASSUME_EMAIL_VERIFIED` | Defaults to `false` |
+| `auth.oidc.providers[].groups_claim` | `AUTH_OIDC_<NAME>_GROUPS_CLAIM` | Top-level claim holding the groups, often `groups`. No default: groups are read only when this is set. Not for GitHub |
 | `auth.proxy.trusted_networks` | `AUTH_PROXY_TRUSTED_NETWORKS` (comma-separated) | Networks of the proxies allowed to assert an identity |
 | `auth.proxy.user_header` | `AUTH_PROXY_USER_HEADER` | Header carrying the user name; required with `trusted_networks`, no default |
 | `auth.proxy.email_header` | `AUTH_PROXY_EMAIL_HEADER` | Header carrying the email; optional |
@@ -91,6 +92,7 @@ Rules:
 - Lists are comma-separated. Spaces around items are ignored; empty items are refused.
 - Booleans are `true` or `false`.
 - A provider needs exactly one of `client_secret` and `client_secret_file`. The file holds the secret alone; surrounding whitespace, such as a trailing newline, is ignored.
+- `groups_claim` is the name of a top-level claim, taken as written: a dot does not reach into an object, so a namespaced name such as `https://example.com/groups` works. It is refused on a GitHub provider, which has no groups.
 - Unknown keys in a settings file are refused.
 - A mode is on as soon as it is configured: OIDC with at least one provider, proxy with `trusted_networks` or `cloudflare_access`. Local accounts are on unless `auth.local.enabled` is `false`. There is no `AUTH_MODE`.
 - The callback URL is not a setting: the application builds it from its public origin and its route.
@@ -133,8 +135,20 @@ Rules:
    - `code` is missing.
 3. The token request sends the code, the PKCE verifier and the same `redirect_uri`. The client authenticates with `client_secret_basic`, or with `client_secret_post` when the provider does not offer basic.
 4. The ID token is checked: signature with the provider's keys (RS256, RS384, RS512, PS256, PS384, PS512, ES256, ES384 or EdDSA; never HMAC or `none`), `iss`, `aud` containing the client ID and no other audience, `azp` equal to the client ID when present, `exp`, `nonce`, and a non-empty `sub`. The keys are fetched again once a day, and on an unknown key ID; while that fails, the last good keys keep serving.
-5. When the ID token has no `email` or no `email_verified`, the userinfo endpoint is read, and its `sub` must equal the ID token's. Its email replaces the ID token's, and so does its `email_verified` when it gives one; an explicit `false` in the ID token otherwise stands. Authelia, for one, only puts the email there.
-6. The application deletes the pending login: it is used once.
+5. When the ID token has no `email` or no `email_verified`, or no groups claim while `groups_claim` is set, the userinfo endpoint is read, and its `sub` must equal the ID token's. When the email or its verification was missing, userinfo's email replaces the ID token's, and so does its `email_verified` when it gives one; an explicit `false` in the ID token otherwise stands. Authelia, for one, only puts the email there.
+6. When `groups_claim` is set, the groups are read, as described below.
+7. The application deletes the pending login: it is used once.
+
+### Groups
+
+- Groups are read only when `groups_claim` is set. Without it there are none: no claim is looked at, userinfo is not read for them, and a sign-in is never refused because of them. An application that does not use groups leaves it unset.
+- When it is set, the groups are the claim it names, in the ID token. When the ID token does not have it, or has it as `null`, userinfo's is used. An empty list in the ID token is an answer: userinfo is not read for it.
+- The claim must be a list of strings. Anything else, such as a single string or a list holding a number, refuses the sign-in instead of giving no groups: an application may deny access by group, and a broken mapping at the provider must not lift that silently. So does a groups claim announced as distributed (`_claim_names`, [OpenID Connect Core 5.6.2](https://openid.net/specs/openid-connect-core-1_0.html#AggregatedDistributedClaims)), which Entra ID sends instead of the groups above 200 of them: the library calls no other endpoint to fetch it.
+- When `groups_claim` is set but neither the ID token nor userinfo has the claim, or the provider has no userinfo endpoint, the sign-in succeeds with no groups: an empty list, never an error. An application that grants rights from groups at each sign-in then grants none from them, which fails closed, and removing a mapping at the provider does not lock everyone out. GitHub has no groups.
+- The groups are passed on as the provider sent them, in its order: no trimming, no change of case, no sorting, no deduplication. Whether they are names, paths or identifiers depends on the provider and on its mapping.
+- Turning groups into roles or rights belongs to the application, which names the groups it trusts in its own settings. A group's name is the provider's: renaming it, moving it, or changing provider changes what the application receives.
+- The groups are read at sign-in. A change at the provider reaches the application at the next sign-in, not during a session that is already open.
+- The proxy mode passes on no groups.
 
 ### Pending login
 
@@ -189,7 +203,7 @@ GitHub only offers OAuth2: `{issuer}/login/oauth/authorize` and `{issuer}/login/
 
 ## Out of scope
 
-SAML, LDAP and Kerberos; acting as an identity provider; validating access tokens for an API; calling provider APIs on behalf of the person; RP-initiated logout; SCIM; mapping provider groups to roles. Sessions, account linking, invitations and audit logs belong to each application.
+SAML, LDAP and Kerberos; acting as an identity provider; validating access tokens for an API; calling provider APIs on behalf of the person; RP-initiated logout; SCIM; mapping provider groups to roles, since the groups are only passed on. Sessions, account linking, invitations and audit logs belong to each application.
 
 ## Applications in other languages
 

@@ -20,10 +20,12 @@ pub fn oidc() -> Oidc {
         ("AUTH_OIDC_KEYCLOAK_ISSUER", ISSUER),
         ("AUTH_OIDC_KEYCLOAK_CLIENT_ID", "one-auth"),
         ("AUTH_OIDC_KEYCLOAK_CLIENT_SECRET", "e2e-only-not-a-secret"),
+        ("AUTH_OIDC_KEYCLOAK_GROUPS_CLAIM", "groups"),
         ("AUTH_OIDC_KEYCLOAK_USERINFO_ISSUER", ISSUER),
         ("AUTH_OIDC_KEYCLOAK_USERINFO_CLIENT_ID", "one-auth-userinfo"),
         ("AUTH_OIDC_KEYCLOAK_USERINFO_CLIENT_SECRET", "e2e-only-not-a-secret"),
         ("AUTH_OIDC_KEYCLOAK_USERINFO_SCOPES", "openid"),
+        ("AUTH_OIDC_KEYCLOAK_USERINFO_GROUPS_CLAIM", "memberOf"),
     ];
     let settings = AuthSettings::from_vars(|name| {
         variables

@@ -7,9 +7,12 @@ use http::HeaderValue;
 use http::header::ACCEPT;
 use oauth2::AsyncHttpClient;
 use openidconnect::core::{
-    CoreIdToken, CoreIdTokenClaims, CoreIdTokenVerifier, CoreJsonWebKeySet, CoreJwsSigningAlgorithm,
+    CoreGenderClaim, CoreIdTokenVerifier, CoreJsonWebKeySet, CoreJweContentEncryptionAlgorithm, CoreJwsSigningAlgorithm,
 };
-use openidconnect::{ClaimsVerificationError, ClientId, IssuerUrl, NonceVerifier, SignatureVerificationError};
+use openidconnect::{
+    AdditionalClaims, ClaimsVerificationError, ClientId, IdToken, IdTokenClaims, IssuerUrl, NonceVerifier,
+    SignatureVerificationError,
+};
 
 use crate::error::{Error, Step};
 use crate::fetch;
@@ -151,18 +154,19 @@ impl KeyCache {
 /// Verifies the signature, issuer, audience, expiry and nonce of a token shaped like an ID token,
 /// fetching the keys again once when it names an unknown key. `invalid` builds the error for a
 /// refused token from the reason.
-pub(crate) async fn verified_claims<C, N>(
+pub(crate) async fn verified_claims<C, N, AC>(
     keys: &KeyCache,
     http: &C,
-    token: &CoreIdToken,
+    token: &IdToken<AC, CoreGenderClaim, CoreJweContentEncryptionAlgorithm, CoreJwsSigningAlgorithm>,
     audience: &str,
     issuer: &IssuerUrl,
     nonce: N,
     invalid: fn(&'static str) -> Error,
-) -> Result<CoreIdTokenClaims, Error>
+) -> Result<IdTokenClaims<AC, CoreGenderClaim>, Error>
 where
     C: for<'c> AsyncHttpClient<'c>,
     N: NonceVerifier + Copy,
+    AC: AdditionalClaims + Clone,
 {
     let verify = |key_set: CoreJsonWebKeySet| {
         let verifier =
