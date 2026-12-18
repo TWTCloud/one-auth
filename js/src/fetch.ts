@@ -41,7 +41,7 @@ export function guardedFetch(fetch: Fetch, step: Step): Fetch {
   return async (input, init) => {
     const response = await sendRequest(fetch, step)(input, init);
     if (response.status >= 300 && response.status < 400) {
-      await response.body?.cancel();
+      await discard(response);
       throw new OneAuthError('status', { step, status: response.status });
     }
     return response;
@@ -52,21 +52,36 @@ export function guardedFetch(fetch: Fetch, step: Step): Fetch {
 export async function getJson(fetch: Fetch, step: Step, url: string, headers: Record<string, string> = {}): Promise<unknown> {
   const response = await guardedFetch(fetch, step)(url, { headers });
   if (!response.ok) {
-    await response.body?.cancel();
+    await discard(response);
     throw new OneAuthError('status', { step, status: response.status });
   }
+  const text = await readBody(response, step);
   try {
-    return JSON.parse(await response.text());
+    return JSON.parse(text);
   } catch {
     throw new OneAuthError('unreadable', { step });
   }
 }
 
+/** The body of `response`. A body cut short or too slow is an error of `step`, as a failed request. */
+export async function readBody(response: Response, step: Step): Promise<string> {
+  try {
+    return await response.text();
+  } catch (error) {
+    throw new OneAuthError('unreachable', { step, reason: transportProblem(error, 'the response could not be read') });
+  }
+}
+
+/** Drops a body that is not read: a body that fails meanwhile changes nothing. */
+export async function discard(response: Response): Promise<void> {
+  await response.body?.cancel().catch(() => undefined);
+}
+
 // The message of a transport error may quote what was sent: only its kind is kept.
-function transportProblem(error: unknown): string {
+function transportProblem(error: unknown, problem = 'the request could not be sent'): string {
   if (error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError')) {
     return 'the request timed out';
   }
   const code = error instanceof Error && error.cause instanceof Error ? (error.cause as { code?: unknown }).code : undefined;
-  return typeof code === 'string' && /^[A-Z_]+$/.test(code) ? `the request could not be sent (${code})` : 'the request could not be sent';
+  return typeof code === 'string' && /^[A-Z_]+$/.test(code) ? `${problem} (${code})` : problem;
 }

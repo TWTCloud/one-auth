@@ -17,6 +17,8 @@ const NETWORKS = 'auth.proxy.trusted_networks';
 const HEADER_NAME = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
 // Control characters, as Rust's char::is_control, and the comma that joins repeated values.
 const FORBIDDEN_IN_VALUE = /[\u0000-\u001f\u007f-\u009f,]/;
+const ONE_CHARACTER_PER_BYTE = /^[\u0000-\u00ff]*$/;
+const UTF8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 
 interface TrustedNetwork {
   family: 4 | 6;
@@ -182,8 +184,18 @@ function headerValue(headers: HeadersInput, name: string): string | undefined {
   if (text === '') {
     return undefined;
   }
-  if (Buffer.byteLength(text) > MAX_HEADER_LENGTH || text.trim() !== text || FORBIDDEN_IN_VALUE.test(text)) {
+  // Node and Web headers give one character per byte received; the crate reads these bytes as UTF-8.
+  if (text.length > MAX_HEADER_LENGTH || !ONE_CHARACTER_PER_BYTE.test(text)) {
     throw new OneAuthError('malformed_header');
   }
-  return text;
+  let decoded: string;
+  try {
+    decoded = UTF8.decode(Buffer.from(text, 'latin1'));
+  } catch {
+    throw new OneAuthError('malformed_header');
+  }
+  if (decoded.trim() !== decoded || FORBIDDEN_IN_VALUE.test(decoded)) {
+    throw new OneAuthError('malformed_header');
+  }
+  return decoded;
 }

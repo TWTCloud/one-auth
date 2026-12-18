@@ -38,3 +38,23 @@ test('transport_errors_are_reported', async () => {
     (error) => error instanceof OneAuthError && error.code === 'unreachable' && error.step === 'keys',
   );
 });
+
+/** A response whose body fails while it is read, as when the connection drops. */
+function cutShort(status: number, contentType = 'application/json'): Response {
+  const body = new ReadableStream({
+    pull(controller) {
+      controller.error(Object.assign(new TypeError('terminated'), { cause: Object.assign(new Error('other side closed'), { code: 'UND_ERR_SOCKET' }) }));
+    },
+  });
+  return new Response(body, { status, headers: { 'content-type': contentType } });
+}
+
+test('a_body_cut_short_is_an_error_of_the_step', async () => {
+  for (const [status, code] of [[200, 'unreachable'], [500, 'status'], [302, 'status']] as const) {
+    await assert.rejects(
+      getJson(async () => cutShort(status), 'keys', 'https://sso.example.test/keys'),
+      (error) => error instanceof OneAuthError && error.code === code && error.step === 'keys',
+      String(status),
+    );
+  }
+});

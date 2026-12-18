@@ -14,7 +14,7 @@ It returns a verified identity, `{ issuer, subject, email?, emailVerified }`, an
 npm install one-auth
 ```
 
-Node 24 or later. Releases are published by CI from a `js-v*` tag, with npm provenance.
+Node 24 or later. The package is ESM, with types for the `node16`, `nodenext` and `bundler` module resolutions. Versions after 0.1.0 are published by CI from a `js-v*` tag, with npm provenance.
 
 ## Settings
 
@@ -39,14 +39,14 @@ import { randomUUID } from 'node:crypto';
 import type { PendingLogin } from 'one-auth';
 
 const pendingLogins = new Map<string, PendingLogin>(); // the application's store, 10 minutes, in production
-const cookie = { secure: true, httpOnly: true, sameSite: 'lax', path: '/', maxAge: 600 } as const;
+const cookie = { secure: true, httpOnly: true, sameSite: 'lax', path: '/' } as const;
 
 app.get<{ Params: { provider: string } }>('/login/oidc/:provider', async (request, reply) => {
   const { provider } = request.params;
   const begin = await oidc.begin(provider, `${ORIGIN}/login/oidc/${provider}/callback`);
   const id = randomUUID();
   pendingLogins.set(id, begin.pending);
-  reply.setCookie('__Host-one-auth', id, cookie);
+  reply.setCookie('__Host-one-auth', id, { ...cookie, maxAge: 600 });
   return reply.redirect(begin.authorizationUrl);
 });
 
@@ -54,9 +54,9 @@ app.get<{ Params: { provider: string } }>('/login/oidc/:provider/callback', asyn
   const id = request.cookies['__Host-one-auth'];
   const pending = id === undefined ? undefined : pendingLogins.get(id);
   if (id !== undefined) pendingLogins.delete(id); // used once, whatever happens next
-  reply.clearCookie('__Host-one-auth', { path: '/' });
+  reply.clearCookie('__Host-one-auth', cookie); // a `__Host-` cookie is cleared only with `Secure`
   if (pending === undefined) return reply.code(400).send('This sign-in has expired: start again.');
-  const login = await oidc.finish(request.params.provider, pending, request.url.split('?')[1] ?? '');
+  const login = await oidc.finish(request.params.provider, pending, new URL(request.url, ORIGIN).search);
   // Link (login.identity.issuer, login.identity.subject) to an account, then open a session.
 });
 ```
@@ -103,7 +103,7 @@ Every error is a `OneAuthError`, whose `code` says what to do. Errors never cont
 | `login_expired`, `state_mismatch`, `malformed_callback` | Offer to start the sign-in again. |
 | `denied` | The person or the provider declined; `error.error` holds the OAuth code. |
 | `unknown_provider`, `provider_mismatch`, `invalid_redirect_url` | A wrong link or a bug: 404 or 400. |
-| `token_refused`, `invalid_id_token`, `issuer_mismatch`, `subject_mismatch`, `invalid_groups` | Refuse the sign-in; `error.reason` says why. |
+| `token_refused`, `invalid_id_token`, `issuer_mismatch`, `subject_mismatch`, `invalid_groups` | Refuse the sign-in. `error.error` holds the provider's OAuth code of `token_refused`, and `error.reason` says why an ID token is invalid. |
 | `unreachable`, `status`, `unreadable`, `insecure_url` | The provider is down or misconfigured: 502 or 503, try again later. |
 | `reauthentication_unsupported`, `reauthentication_not_proven`, `wrong_account` | Refuse the sensitive change, or fall back to a local factor. |
 | `malformed_header`, `invalid_access_token` | Refuse the request: 400 or 401. |
@@ -124,7 +124,7 @@ const query = await provider.callback(begin.authorizationUrl, { subject: 'alice'
 const login = await oidc.finish('idp', begin.pending, query);
 ```
 
-`MockHttp`, `generateSigningKey`, `jwks`, `claims`, `sign` and `unsigned` script any other answer, such as a forged or expired token.
+`callback` prepares the provider's answers for that sign-in: run one sign-in at a time per `MockProvider`. `MockHttp`, `generateSigningKey`, `jwks`, `claims`, `sign` and `unsigned` script any other answer, such as a forged or expired token.
 
 ## License
 

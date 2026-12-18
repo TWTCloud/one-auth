@@ -167,3 +167,15 @@ test('missing_peer_address_is_untrusted', async () => {
   const token = await sign(claims(team, 'app', 'jane'), await signingKey());
   assert.equal((await access.authenticate(undefined, { 'cf-access-jwt-assertion': token }))?.subject, 'jane');
 });
+
+test('header_bytes_are_read_as_utf8', () => {
+  const trusted = proxy(['192.0.2.7'], false, false);
+  // Node and Web headers give one character per byte received: `josé` sent in UTF-8 arrives as `josÃ©`.
+  const subject = (value: string) => trusted.headerIdentity('192.0.2.7', { 'remote-user': value })?.subject;
+  assert.equal(subject('jos\u00c3\u00a9'), 'jos\u00e9');
+  assert.equal(subject('\u00e2\u0082\u00acuro'), '\u20acuro');
+  assert.equal(subject('\u00c3\u00a9'.repeat(MAX_HEADER_LENGTH / 2)), '\u00e9'.repeat(MAX_HEADER_LENGTH / 2));
+  for (const value of ['jos\u00e9', '\u00c3\u00a9'.repeat(MAX_HEADER_LENGTH / 2) + 'a', 'jos\u0100', '\u00c2\u0085jane']) {
+    assert.throws(() => trusted.headerIdentity('192.0.2.7', { 'remote-user': value }), malformed, JSON.stringify(value));
+  }
+});

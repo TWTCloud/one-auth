@@ -9,6 +9,7 @@ import { inspect } from 'node:util';
 import { SignJWT } from 'jose';
 
 import { OneAuthError, type ErrorCode } from '../error.ts';
+import type { Fetch } from '../fetch.ts';
 import { Secret, type OidcSettings, type ProviderSettings } from '../settings.ts';
 import { claims, forgedKey, jwks, MockHttp, sign, signingKey, unsigned } from '../testing/index.ts';
 import { discoveryOf, Oidc, type Begin, type BeginOptions, type Login, type PendingLogin } from './index.ts';
@@ -904,4 +905,40 @@ test('login_inspection_hides_the_person_and_the_data', async () => {
     assert.ok(!shown.includes(hidden), shown);
   }
   assert.equal(login.data, 'invitation-s3cret');
+});
+
+test('a_body_cut_short_is_unreachable', async () => {
+  const cutShort = (status: number, contentType: string) =>
+    new Response(new ReadableStream({ pull: (controller) => controller.error(new TypeError('terminated')) }), {
+      status,
+      headers: { 'content-type': contentType },
+    });
+  const cases: [string, string, number, string, string][] = [
+    ['POST', TOKEN, 200, 'application/json', 'token'],
+    ['POST', TOKEN, 400, 'application/json', 'token'],
+    ['GET', USERINFO, 200, 'application/json', 'userinfo'],
+    ['GET', USERINFO, 200, 'application/jwt', 'userinfo'],
+  ];
+  for (const [method, url, status, contentType, step] of cases) {
+    const http = await provider();
+    const fetch: Fetch = async (input, init) =>
+      String(input) === url && (init?.method ?? 'GET') === method ? cutShort(status, contentType) : http.fetch(input, init);
+    const client = await Oidc.create({ providers: [settings()] }, { fetch });
+    const begin = await client.begin('keycloak', CALLBACK);
+    const idToken = { ...without(claims(ISSUER, CLIENT_ID, SUBJECT), 'email'), nonce: begin.pending.nonce };
+    http.push('POST', TOKEN, 200, 'application/json', JSON.stringify({ access_token: 'access-123', token_type: 'Bearer', id_token: await sign(idToken, await signingKey()) }));
+    await assert.rejects(
+      client.finish('keycloak', begin.pending, `state=${begin.pending.state}&code=the-code`),
+      (error) => error instanceof OneAuthError && error.code === 'unreachable' && error.step === step,
+      `${method} ${url} ${status} ${contentType}`,
+    );
+  }
+});
+
+test('readme_callback_query_keeps_every_question_mark', async () => {
+  const flow = await Flow.create();
+  flow.tokenReply(await sign(flow.claims(), await signingKey()));
+  const url = `/login/oidc/keycloak/callback?${flow.callback()}&scope=openid?profile`;
+  const login = await flow.finishWith({ ...flow.begin.pending }, new URL(url, 'http://localhost').search);
+  assert.equal(login.identity.subject, SUBJECT);
 });

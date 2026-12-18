@@ -1,6 +1,6 @@
 import { isObject, optionalBoolean, optionalString } from '../claims.ts';
 import { OneAuthError } from '../error.ts';
-import { guardedFetch, sendRequest } from '../fetch.ts';
+import { discard, guardedFetch, readBody, sendRequest } from '../fetch.ts';
 import { normalizeEmail, type Identity } from '../identity.ts';
 import { CLOCK_SKEW_S, verifyJwt } from '../keys.ts';
 import { errorCode } from './callback.ts';
@@ -117,22 +117,23 @@ async function readUserinfo(provider: Provider, discovered: Discovered, url: str
     headers: { accept: 'application/json', authorization: `Bearer ${accessToken}` },
   });
   if (response.status !== 200) {
-    await response.body?.cancel();
+    await discard(response);
     throw new OneAuthError('status', { step: 'userinfo', status: response.status });
   }
   const unreadable = () => new OneAuthError('unreadable', { step: 'userinfo' });
   const type = (response.headers.get('content-type') ?? 'application/json').split(';')[0]!.toLowerCase();
   if (type === 'application/json') {
     try {
-      return JSON.parse(await response.text());
-    } catch {
+      return JSON.parse(await readBody(response, 'userinfo'));
+    } catch (error) {
+      if (error instanceof OneAuthError) throw error;
       throw unreadable();
     }
   }
   if (type === 'application/jwt') {
     try {
       return await verifyJwt(
-        await response.text(),
+        await readBody(response, 'userinfo'),
         discovered.keys,
         { issuer: discovered.issuer, audience: provider.clientId, required: [] },
         'invalid_id_token',
@@ -142,7 +143,7 @@ async function readUserinfo(provider: Provider, discovered: Discovered, url: str
       throw error;
     }
   }
-  await response.body?.cancel();
+  await discard(response);
   throw new OneAuthError('status', { step: 'userinfo', status: response.status });
 }
 
@@ -180,7 +181,7 @@ export async function requestTokens(
     headers,
     body: body.toString(),
   });
-  const text = await response.text();
+  const text = await readBody(response, 'token');
   const refused = (error?: string) => new OneAuthError('token_refused', error === undefined ? {} : { error: errorCode(error) });
   const unreadable = () => new OneAuthError('unreadable', { step: 'token' });
   const oauthError = () => {
