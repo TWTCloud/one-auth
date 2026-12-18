@@ -16,14 +16,14 @@ pub struct Identity {
     pub email_verified: bool,
 }
 
+/// Hides the subject as well as the email: a proxy's user name, or some providers' subjects, are
+/// email addresses.
 impl fmt::Debug for Identity {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Identity")
             .field("issuer", &self.issuer)
-            .field("subject", &self.subject)
-            .field("email", &self.email.as_ref().map(|_| "<hidden>"))
             .field("email_verified", &self.email_verified)
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
@@ -47,7 +47,7 @@ mod tests {
     }
 
     #[test]
-    fn debug_hides_the_email() {
+    fn debug_hides_the_subject_and_the_email() {
         let identity = Identity {
             issuer: "https://sso.example.test".into(),
             subject: "248289761001".into(),
@@ -55,7 +55,8 @@ mod tests {
             email_verified: true,
         };
         let printed = format!("{identity:?}");
-        assert!(printed.contains("248289761001"));
+        assert!(printed.contains("https://sso.example.test"));
+        assert!(!printed.contains("248289761001"));
         assert!(!printed.contains("jane@example.test"));
     }
 }

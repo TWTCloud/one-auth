@@ -3,7 +3,8 @@ use std::fmt;
 /// Why a setting was refused or an authentication failed.
 ///
 /// Messages never contain a secret, a token, an authorization code or an email address, so they
-/// can be logged as they are.
+/// can be logged as they are. The one text the library does not write is the HTTP client's own
+/// error in [`Error::Unreachable`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Error {
