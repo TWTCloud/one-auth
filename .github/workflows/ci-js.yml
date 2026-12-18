@@ -1,14 +1,15 @@
 name: ci-js
 
-# The TypeScript package in js/. It also runs on changes to the crate and the standard: a Rust
-# test added without its TypeScript twin fails the parity job.
+# The TypeScript package in js/. It also runs on changes to the crate, the shared scenarios and
+# the standard: a Rust test added without its TypeScript twin fails the parity job, and a changed
+# scenario must still hold for the package.
 
 on:
   push:
     branches: [main]
-    paths: ['js/**', 'src/**', 'e2e/**', 'docs/standard.md', '.github/workflows/ci-js.yml']
+    paths: ['js/**', 'src/**', 'e2e/**', 'parity/**', 'docs/standard.md', '.github/workflows/ci-js.yml']
   pull_request:
-    paths: ['js/**', 'src/**', 'e2e/**', 'docs/standard.md', '.github/workflows/ci-js.yml']
+    paths: ['js/**', 'src/**', 'e2e/**', 'parity/**', 'docs/standard.md', '.github/workflows/ci-js.yml']
 
 permissions:
   contents: read
