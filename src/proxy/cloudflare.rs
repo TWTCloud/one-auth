@@ -2,7 +2,7 @@
 
 use http::HeaderMap;
 use oauth2::AsyncHttpClient;
-use openidconnect::core::CoreIdToken;
+use openidconnect::core::CoreIdTokenClaims;
 use openidconnect::{IssuerUrl, Nonce};
 use url::Url;
 
@@ -67,17 +67,13 @@ impl CloudflareAccess {
         if values.next().is_some() {
             return Err(invalid("the header appears more than once"));
         }
-        let token: CoreIdToken = value
-            .to_str()
-            .ok()
-            .and_then(|text| text.parse().ok())
-            .ok_or_else(|| invalid("malformed"))?;
+        let token = value.to_str().map_err(|_| invalid("malformed"))?;
         // Access tokens carry no nonce: they are not the answer to a request of ours.
         let no_nonce = |_: Option<&Nonce>| Ok(());
-        let claims = keys::verified_claims(
+        let claims: CoreIdTokenClaims = keys::verified_claims(
             &self.keys,
             http,
-            &token,
+            token,
             &self.audience,
             &self.team_domain,
             no_nonce,

@@ -85,13 +85,17 @@ if let Some(identity) = proxy.authenticate(&http, peer, &headers).await? {
 }
 ```
 
-**HTTP client.** Requests to providers go through a client the application provides, as `oauth2`'s `AsyncHttpClient` (re-exported). It must not follow redirections. With `oauth2 = { version = "5", features = ["reqwest"] }`, a `reqwest::Client` (0.12) built with `.redirect(reqwest::redirect::Policy::none())` is one; any other client fits in a closure `Fn(HttpRequest) -> impl Future<Output = Result<HttpResponse, E>>`.
+**HTTP client.** Requests to providers go through a client the application provides, as `oauth2`'s `AsyncHttpClient` (re-exported). It must not follow redirections, and must give up on a request after 10 seconds: the library has no timer of its own (it brings no runtime and also builds for `wasm32-unknown-unknown`), so a provider that never answers would otherwise hold the sign-in for as long as the client waits. With `oauth2 = { version = "5", features = ["reqwest"] }`, a `reqwest::Client` (0.12) built with `.redirect(reqwest::redirect::Policy::none())` and `.timeout(Duration::from_secs(10))` is one; any other client fits in a closure `Fn(HttpRequest) -> impl Future<Output = Result<HttpResponse, E>>`.
 
 **Errors** never contain a secret, a token, an authorization code or an email address, and the library logs nothing: an `Error` can be logged as it is.
 
 ## Tests
 
 `cargo test` runs the unit tests, against a mock provider that signs tokens with a test key: forged, unsigned, expired, foreign or replayed tokens and callbacks are refused. CI also signs in against a real Keycloak (`e2e/`), and checks formatting, lints, the minimum supported Rust version, the `wasm32-unknown-unknown` build and the dependencies (`cargo deny`).
+
+## Node back-ends
+
+The same standard, with the same settings and the same tests, for TypeScript and JavaScript back-ends on Node 24 or later: the npm package in [`js/`](js/README.md), which works with any framework, such as Fastify or Hono.
 
 ## Minimum supported Rust version
 

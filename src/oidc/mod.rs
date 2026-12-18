@@ -27,6 +27,8 @@ mod connect;
 mod discovery;
 mod github;
 #[cfg(test)]
+mod parity;
+#[cfg(test)]
 mod tests;
 
 use std::fmt;
@@ -186,6 +188,9 @@ impl Oidc {
     }
 
     /// Starts a sign-in with `provider`, whose callback is `redirect_url`.
+    ///
+    /// `http` sends the requests to the provider, here and in [`Oidc::finish`]. It must not follow
+    /// redirections, and must give up after 10 seconds (see the [crate documentation](crate)).
     pub async fn begin<C>(
         &self,
         http: &C,
@@ -202,7 +207,7 @@ impl Oidc {
         let (authorization_url, state, nonce) = match &provider.protocol {
             Protocol::OpenIdConnect(discovery) => {
                 let discovered = discovery.get(http).await?;
-                let client = connect::client(provider, discovered.metadata.clone(), redirect_url.clone());
+                let client = connect::client(provider, &discovered, redirect_url.clone());
                 let mut request = client
                     .authorize_url(
                         CoreAuthenticationFlow::AuthorizationCode,
@@ -454,7 +459,12 @@ fn is_valid_name(name: &str) -> bool {
         && characters.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
 }
 
+/// HTTPS, or HTTP to the local machine, without a fragment, and without a query, even an empty
+/// one: it would mix with the parameters the provider appends to the callback.
 fn checked_redirect_url(redirect_url: &str) -> Result<RedirectUrl, Error> {
+    if redirect_url.contains('?') {
+        return Err(Error::InvalidRedirectUrl);
+    }
     Url::parse(redirect_url)
         .ok()
         .filter(|url| fetch::is_acceptable(url, true) && url.fragment().is_none())

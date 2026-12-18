@@ -111,6 +111,9 @@ impl Proxy {
     ///
     /// `Ok(None)` means no identity: the request may still sign in another way. An invalid
     /// Cloudflare Access token is an error, never a fallback to the trusted header.
+    ///
+    /// `http` fetches the Cloudflare Access keys. It must not follow redirections, and must give
+    /// up after 10 seconds (see the [crate documentation](crate)).
     pub async fn authenticate<C>(&self, http: &C, peer: IpAddr, headers: &HeaderMap) -> Result<Option<Identity>, Error>
     where
         C: for<'c> AsyncHttpClient<'c>,

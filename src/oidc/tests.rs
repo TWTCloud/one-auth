@@ -12,16 +12,16 @@ use crate::Step;
 use crate::settings::Secret;
 use crate::test_support::{MockHttp, block_on, claims, forged_key, jwks_json, sign, signing_key, unsigned};
 
-const ISSUER: &str = "https://sso.example.test/realms/main";
-const DISCOVERY: &str = "https://sso.example.test/realms/main/.well-known/openid-configuration";
+pub(super) const ISSUER: &str = "https://sso.example.test/realms/main";
+pub(super) const DISCOVERY: &str = "https://sso.example.test/realms/main/.well-known/openid-configuration";
 const AUTHORIZE: &str = "https://sso.example.test/realms/main/auth";
-const TOKEN: &str = "https://sso.example.test/realms/main/token";
-const USERINFO: &str = "https://sso.example.test/realms/main/userinfo";
-const KEYS: &str = "https://sso.example.test/realms/main/certs";
-const CALLBACK: &str = "https://app.example.test/login/oidc/keycloak/callback";
-const CLIENT_ID: &str = "app";
+pub(super) const TOKEN: &str = "https://sso.example.test/realms/main/token";
+pub(super) const USERINFO: &str = "https://sso.example.test/realms/main/userinfo";
+pub(super) const KEYS: &str = "https://sso.example.test/realms/main/certs";
+pub(super) const CALLBACK: &str = "https://app.example.test/login/oidc/keycloak/callback";
+pub(super) const CLIENT_ID: &str = "app";
 const SECRET: &str = "client-s3cret";
-const SUBJECT: &str = "248289761001";
+pub(super) const SUBJECT: &str = "248289761001";
 const GROUPS: [&str; 2] = ["/Admins/PXE", "operators"];
 
 /// ID token claims with more than openidconnect reads, such as groups.
@@ -34,7 +34,7 @@ fn adding(claims: CoreIdTokenClaims, more: Value) -> Claims {
     serde_json::from_value(all).unwrap()
 }
 
-fn discovery(issuer: &str) -> Value {
+pub(super) fn discovery(issuer: &str) -> Value {
     json!({
         "issuer": issuer,
         "authorization_endpoint": AUTHORIZE,
@@ -62,7 +62,7 @@ fn settings() -> ProviderSettings {
     }
 }
 
-fn oidc(edit: impl FnOnce(&mut ProviderSettings)) -> Oidc {
+pub(super) fn oidc(edit: impl FnOnce(&mut ProviderSettings)) -> Oidc {
     let mut provider = settings();
     edit(&mut provider);
     Oidc::new(&OidcSettings {
@@ -740,6 +740,35 @@ fn insecure_endpoint_is_refused() {
 }
 
 #[test]
+fn discovery_reads_only_the_fields_it_uses() {
+    // Fields the crate does not use may be missing or invalid, and `null` is an absent field.
+    let mut document = discovery(ISSUER);
+    for unused in [
+        "response_types_supported",
+        "subject_types_supported",
+        "id_token_signing_alg_values_supported",
+    ] {
+        document.as_object_mut().unwrap().remove(unused);
+    }
+    document["op_tos_uri"] = json!("");
+    document["userinfo_endpoint"] = Value::Null;
+    document["token_endpoint_auth_methods_supported"] = Value::Null;
+    document["authorization_response_iss_parameter_supported"] = json!("true");
+    let flow = Flow::start(oidc(|_| {}), provider_with(&document), BeginOptions::default());
+    let login = flow.finish_signed(flow.claims().set_email(None)).unwrap();
+    assert_eq!(login.identity.email, None, "no userinfo endpoint to ask");
+    assert_eq!(flow.http.count(USERINFO), 0);
+    assert!(flow.http.last(TOKEN).headers.contains_key("authorization"));
+
+    // A field it uses must have the right type.
+    let mut document = discovery(ISSUER);
+    document["token_endpoint_auth_methods_supported"] = json!("client_secret_post");
+    let http = provider_with(&document);
+    let result = block_on(oidc(|_| {}).begin(&http, "keycloak", CALLBACK, BeginOptions::default()));
+    assert_eq!(result.err(), Some(Error::Unreadable { step: Step::Discovery }));
+}
+
+#[test]
 fn failed_discovery_is_retried_after_a_minute_only() {
     let oidc = oidc(|_| {});
     let http = MockHttp::new().reply(Method::GET, DISCOVERY, 503, "{}");
@@ -796,6 +825,14 @@ fn begin_checks_the_provider_and_the_callback_url() {
         Some(Error::InvalidRedirectUrl)
     );
     assert_eq!(begin("keycloak", "/login/callback"), Some(Error::InvalidRedirectUrl));
+    assert_eq!(
+        begin("keycloak", &format!("{CALLBACK}?tenant=a")),
+        Some(Error::InvalidRedirectUrl)
+    );
+    assert_eq!(
+        begin("keycloak", &format!("{CALLBACK}?")),
+        Some(Error::InvalidRedirectUrl)
+    );
     assert_eq!(begin("keycloak", "http://localhost:8787/callback"), None);
 }
 

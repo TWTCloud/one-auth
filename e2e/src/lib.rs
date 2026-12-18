@@ -2,6 +2,8 @@
 //! `keycloak/one-auth-realm.json`: the settings, the HTTP client the library uses, and a browser
 //! that signs in on Keycloak's login page.
 
+use std::time::Duration;
+
 use one_auth::AuthSettings;
 use one_auth::oidc::Oidc;
 use reqwest::redirect::Policy;
@@ -37,10 +39,12 @@ pub fn oidc() -> Oidc {
     Oidc::new(&settings.oidc).expect("valid OIDC settings")
 }
 
-/// The HTTP client the library uses. It must not follow redirections.
+/// The HTTP client the library uses. It must not follow redirections, and must give up after
+/// 10 seconds.
 pub fn http() -> reqwest::Client {
     reqwest::Client::builder()
         .redirect(Policy::none())
+        .timeout(Duration::from_secs(10))
         .build()
         .expect("HTTP client")
 }

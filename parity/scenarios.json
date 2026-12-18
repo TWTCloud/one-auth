@@ -1,0 +1,1219 @@
+{
+  "about": "Sign-ins that the Rust crate and the Node package must accept or refuse alike, with the same error. Each one changes one thing in a valid sign-in. Both test suites run every scenario; 'differs' marks a difference that was accepted, with its reason.",
+  "values": {
+    "$issuer": "the provider's issuer",
+    "$client": "the client ID",
+    "$subject": "the subject",
+    "$nonce": "the nonce of the sign-in",
+    "$now+N / $now-N": "the current time, in seconds since the epoch, plus or minus N"
+  },
+  "keys": {
+    "generated": "Each suite generates these at run time: main and other (RSA 2048, kid main and other, RS256), p256 (ES256), p384 (ES384), ed25519 (EdDSA), each with its name as kid.",
+    "public": "A publish entry {\"public\": jwk} publishes a public key that signs nothing; its tokens carry a garbage signature."
+  },
+  "defaults": {
+    "publish": [
+      "main"
+    ],
+    "id_token": {
+      "sign_with": "main",
+      "header": "alg and kid of the signing key",
+      "claims": {
+        "iss": "$issuer",
+        "aud": "$client",
+        "sub": "$subject",
+        "exp": "$now+300",
+        "iat": "$now",
+        "nonce": "$nonce",
+        "email": "jane.doe@example.test",
+        "email_verified": true
+      }
+    },
+    "token": {
+      "fields": {
+        "access_token": "access-123",
+        "token_type": "Bearer",
+        "id_token": "the ID token"
+      }
+    },
+    "userinfo": {
+      "claims": {
+        "sub": "$subject",
+        "email": "jane.doe@example.test",
+        "email_verified": true
+      },
+      "signed_claims": "the claims, plus iss $issuer and aud $client"
+    },
+    "jwk": "the public key, its kid, and use sig"
+  },
+  "fields": {
+    "publish": "the key set: generated key names, {\"key\": name, \"jwk\": changes}, or {\"public\": jwk}",
+    "id_token": "sign_with (a key, 'none' for alg none and no signature, 'garbage' for a wrong signature), header (changes), remove_header, claims (changes; null sets null), remove, raw (the whole token)",
+    "token": "fields (changes), remove, or reply {status, content_type, body} instead",
+    "userinfo": "present: the ID token lacks what userinfo gives. claims (changes), remove, signed {sign_with, header} for application/jwt, or reply {status, content_type, body}",
+    "redirect_url": "the callback given when the sign-in starts",
+    "discovery": "changes to the discovery document; discovery_remove: fields removed",
+    "expect": "{ok: true, email?} or {error, reason?, step?, status?, oauth_error?}, error being the standard's snake_case code"
+  },
+  "scenarios": [
+    {
+      "name": "valid_login",
+      "about": "The reference sign-in: every other scenario changes one thing.",
+      "expect": {
+        "ok": true
+      }
+    },
+    {
+      "name": "expired_within_tolerance",
+      "about": "R2: 60 s of clock tolerance on exp.",
+      "id_token": {
+        "claims": {
+          "exp": "$now-30"
+        }
+      },
+      "expect": {
+        "ok": true
+      }
+    },
+    {
+      "name": "not_yet_valid_within_tolerance",
+      "about": "E3 and R2: nbf is checked with 60 s of tolerance.",
+      "id_token": {
+        "claims": {
+          "nbf": "$now+30"
+        }
+      },
+      "expect": {
+        "ok": true
+      }
+    },
+    {
+      "name": "typ_jwt_is_accepted",
+      "about": "E1: typ JWT is an ID token.",
+      "id_token": {
+        "header": {
+          "typ": "JWT"
+        }
+      },
+      "expect": {
+        "ok": true
+      }
+    },
+    {
+      "name": "typ_application_jwt_is_accepted",
+      "about": "E1: typ application/jwt is an ID token.",
+      "id_token": {
+        "header": {
+          "typ": "application/jwt"
+        }
+      },
+      "expect": {
+        "ok": true
+      }
+    },
+    {
+      "name": "signed_with_es256",
+      "about": "R3: ES256 is allowed.",
+      "publish": [
+        "main",
+        "p256"
+      ],
+      "id_token": {
+        "sign_with": "p256"
+      },
+      "expect": {
+        "ok": true
+      }
+    },
+    {
+      "name": "signed_with_es384",
+      "about": "R3: ES384 is allowed.",
+      "publish": [
+        "main",
+        "p384"
+      ],
+      "id_token": {
+        "sign_with": "p384"
+      },
+      "expect": {
+        "ok": true
+      }
+    },
+    {
+      "name": "signed_with_eddsa",
+      "about": "R3: EdDSA is allowed.",
+      "publish": [
+        "main",
+        "ed25519"
+      ],
+      "id_token": {
+        "sign_with": "ed25519"
+      },
+      "expect": {
+        "ok": true
+      }
+    },
+    {
+      "name": "signed_with_ps256",
+      "about": "R3: PS256 is allowed.",
+      "id_token": {
+        "header": {
+          "alg": "PS256"
+        }
+      },
+      "expect": {
+        "ok": true
+      }
+    },
+    {
+      "name": "signed_with_rs512",
+      "about": "R3: RS512 is allowed.",
+      "id_token": {
+        "header": {
+          "alg": "RS512"
+        }
+      },
+      "expect": {
+        "ok": true
+      }
+    },
+    {
+      "name": "updated_at_as_text_is_accepted",
+      "about": "E9 (b): a profile date written as text, as Auth0 sends it.",
+      "id_token": {
+        "claims": {
+          "updated_at": "2026-12-18T10:00:00Z"
+        }
+      },
+      "expect": {
+        "ok": true
+      }
+    },
+    {
+      "name": "auth_time_zero_is_accepted",
+      "about": "E4: zero is a valid authentication time.",
+      "id_token": {
+        "claims": {
+          "auth_time": 0
+        }
+      },
+      "expect": {
+        "ok": true
+      }
+    },
+    {
+      "name": "four_kilobit_rsa_key_is_considered",
+      "about": "E7: a 4096-bit key is a candidate, so a bad signature is reported, not an unknown key.",
+      "publish": [
+        "main",
+        {
+          "public": {
+            "kty": "RSA",
+            "kid": "long",
+            "n": "0vTPprLxeYoYF5J5AhlV1wrnf5wXxRX5HGEdiwfYXvQGCGwh8sGTpHJPovw3bdQPsrOIMVgXgTYJl6hEBNiRp_daHO2fYCaQURrropAV23n03vdImXHgNFXRNjv3GXYok2h6uH99HuZ1qdrdh_j9FapLxKVxJT5zRlBBUqYSvr2NNHjvnurxomkkLzWN8Gmw0AzQyzw5kdgJfULsjQb6E003Jy5q0EMY8Y2i-z2yl_q4UXIytT1GRjpaplC2FmKjwkQv-PwEB8X8Di3Tpl9g_0f6DnAZ9bH6elMBKHIPvJCbzcPUxctlBKJGD8XnZF8Duu8OQe-FcIKpMBL95urlxIZJh4hWyBqrEkoc7WqVaufjP1bXaE-htwzywoLhcFW7AWZga6l1gClNnxZHwHccHH49WarCy3LSzhHnfujCye86FfUtY42kEVoGhuZtizylI1B0XyUHTqnX3paNJzJMIpJOyF5N38KYHZuYpwfUCXJT9frpQtnHRqVWzD4oGK_V0WjWwHrvijrI7-mQ2kNAmZBFMAeWjm1VknEGG7xlbRh3S47TDNQmqUJ3FOW8kMaRiD_XT97HvoFRezszvibaC7uo1-DzWRW-rnX7jdGhjyq2AM_bn3YVHgFop4ptcPunc_cXEE59xr-_F70c9mjwK-kP50sOHUk0jltfKUYrzdk",
+            "e": "AQAB"
+          }
+        }
+      ],
+      "id_token": {
+        "sign_with": "garbage",
+        "header": {
+          "alg": "RS256",
+          "kid": "long"
+        }
+      },
+      "expect": {
+        "error": "invalid_id_token",
+        "reason": "bad signature"
+      }
+    },
+    {
+      "name": "expired",
+      "about": "R2: exp more than 60 s in the past.",
+      "id_token": {
+        "claims": {
+          "exp": "$now-120"
+        }
+      },
+      "expect": {
+        "error": "invalid_id_token",
+        "reason": "expired"
+      }
+    },
+    {
+      "name": "not_yet_valid",
+      "about": "E3: nbf more than 60 s ahead.",
+      "id_token": {
+        "claims": {
+          "nbf": "$now+120"
+        }
+      },
+      "expect": {
+        "error": "invalid_id_token",
+        "reason": "not yet valid"
+      }
+    },
+    {
+      "name": "nbf_as_text",
+      "about": "E3: nbf must be a number.",
+      "id_token": {
+        "claims": {
+          "nbf": "soon"
+        }
+      },
+      "expect": {
+        "error": "invalid_id_token",
+        "reason": "malformed"
+      }
+    },
+    {
+      "name": "exp_as_text",
+      "about": "E9: exp must be a number, even written as a date.",
+      "id_token": {
+        "claims": {
+          "exp": "2030-01-01T00:00:00Z"
+        }
+      },
+      "expect": {
+        "error": "invalid_id_token",
+        "reason": "malformed"
+      }
+    },
+    {
+      "name": "iat_as_text",
+      "about": "E9: iat must be a number, even written as a date.",
+      "id_token": {
+        "claims": {
+          "iat": "2026-12-18T10:00:00Z"
+        }
+      },
+      "expect": {
+        "error": "invalid_id_token",
+        "reason": "malformed"
+      }
+    },
+    {
+      "name": "auth_time_null",
+      "about": "E4: a null auth_time is refused at every sign-in.",
+      "id_token": {
+        "claims": {
+          "auth_time": null
+        }
+      },
+      "expect": {
+        "error": "invalid_id_token",
+        "reason": "malformed"
+      }
+    },
+    {
+      "name": "auth_time_negative",
+      "about": "E4: a negative auth_time is refused.",
+      "id_token": {
+        "claims": {
+          "auth_time": -5
+        }
+      },
+      "expect": {
+        "error": "invalid_id_token",
+        "reason": "malformed"
+      }
+    },
+    {
+      "name": "auth_time_as_text",
+      "about": "E4: auth_time must be a number, even written as a date.",
+      "id_token": {
+        "claims": {
+          "auth_time": "2026-12-18T10:00:00Z"
+        }
+      },
+      "expect": {
+        "error": "invalid_id_token",
+        "reason": "malformed"
+      }
+    },
+    {
+      "name": "missing_issuer_claim",
+      "about": "E9: a required claim is missing.",
+      "id_token": {
+        "remove": [
+          "iss"
+        ]
+      },
+      "expect": {
+        "error": "invalid_id_token",
+        "reason": "malformed"
+      }
+    },
+    {
+      "name": "missing_expiry",
+      "about": "E9: a required claim is missing.",
+      "id_token": {
+        "remove": [
+          "exp"
+        ]
+      },
+      "expect": {
+        "error": "invalid_id_token",
+        "reason": "malformed"
+      }
+    },
+    {
+      "name": "missing_issued_at",
+      "about": "E9: a required claim is missing.",
+      "id_token": {
+        "remove": [
+          "iat"
+        ]
+      },
+      "expect": {
+        "error": "invalid_id_token",
+        "reason": "malformed"
+      }
+    },
+    {
+      "name": "missing_audience",
+      "about": "E9: a required claim is missing.",
+      "id_token": {
+        "remove": [
+          "aud"
+        ]
+      },
+      "expect": {
+        "error": "invalid_id_token",
+        "reason": "malformed"
+      }
+    },
+    {
+      "name": "missing_subject",
+      "about": "E9: a required claim is missing.",
+      "id_token": {
+        "remove": [
+          "sub"
+        ]
+      },
+      "expect": {
+        "error": "invalid_id_token",
+        "reason": "malformed"
+      }
+    },
+    {
+      "name": "empty_subject",
+      "about": "The crate's own check: a subject must not be empty.",
+      "id_token": {
+        "claims": {
+          "sub": ""
+        }
+      },
+      "expect": {
+        "error": "invalid_id_token",
+        "reason": "it has no subject"
+      }
+    },
+    {
+      "name": "other_issuer",
+      "about": "The ID token comes from another issuer.",
+      "id_token": {
+        "claims": {
+          "iss": "https://elsewhere.example.test"
+        }
+      },
+      "expect": {
+        "error": "invalid_id_token",
+        "reason": "issued by another issuer"
+      }
+    },
+    {
+      "name": "other_audience",
+      "about": "The ID token is for another client.",
+      "id_token": {
+        "claims": {
+          "aud": "other-app"
+        }
+      },
+      "expect": {
+        "error": "invalid_id_token",
+        "reason": "issued for another audience"
+      }
+    },
+    {
+      "name": "extra_audience_with_azp",
+      "about": "E2: one audience only, even when azp names this client.",
+      "id_token": {
+        "claims": {
+          "aud": [
+            "$client",
+            "other-app"
+          ],
+          "azp": "$client"
+        }
+      },
+      "expect": {
+        "error": "invalid_id_token",
+        "reason": "issued for another audience"
+      }
+    },
+    {
+      "name": "extra_audience_without_azp",
+      "about": "E2: one audience only.",
+      "id_token": {
+        "claims": {
+          "aud": [
+            "$client",
+            "other-app"
+          ]
+        }
+      },
+      "expect": {
+        "error": "invalid_id_token",
+        "reason": "issued for another audience"
+      }
+    },
+    {
+      "name": "other_authorized_party",
+      "about": "The crate's own check: azp must name this client.",
+      "id_token": {
+        "claims": {
+          "azp": "other-app"
+        }
+      },
+      "expect": {
+        "error": "invalid_id_token",
+        "reason": "issued to another party"
+      }
+    },
+    {
+      "name": "wrong_nonce",
+      "about": "The nonce is not the one of this sign-in.",
+      "id_token": {
+        "claims": {
+          "nonce": "another-nonce"
+        }
+      },
+      "expect": {
+        "error": "invalid_id_token",
+        "reason": "the nonce does not match"
+      }
+    },
+    {
+      "name": "missing_nonce",
+      "about": "A missing nonce does not match either.",
+      "id_token": {
+        "remove": [
+          "nonce"
+        ]
+      },
+      "expect": {
+        "error": "invalid_id_token",
+        "reason": "the nonce does not match"
+      }
+    },
+    {
+      "name": "typ_access_token",
+      "about": "E1: an access token is not an ID token.",
+      "id_token": {
+        "header": {
+          "typ": "at+jwt"
+        }
+      },
+      "expect": {
+        "error": "invalid_id_token",
+        "reason": "malformed"
+      }
+    },
+    {
+      "name": "content_type_header",
+      "about": "E1: no nested or other content.",
+      "id_token": {
+        "header": {
+          "cty": "JWT"
+        }
+      },
+      "expect": {
+        "error": "invalid_id_token",
+        "reason": "malformed"
+      }
+    },
+    {
+      "name": "critical_header",
+      "about": "No critical header extension is understood.",
+      "id_token": {
+        "header": {
+          "crit": [
+            "exp"
+          ]
+        }
+      },
+      "expect": {
+        "error": "invalid_id_token",
+        "reason": "malformed"
+      }
+    },
+    {
+      "name": "unsigned",
+      "about": "R1: an unsigned token is refused.",
+      "id_token": {
+        "sign_with": "none"
+      },
+      "expect": {
+        "error": "invalid_id_token",
+        "reason": "unsigned"
+      }
+    },
+    {
+      "name": "symmetric_algorithm",
+      "about": "R3: HS256 is not in the list.",
+      "id_token": {
+        "sign_with": "garbage",
+        "header": {
+          "alg": "HS256"
+        }
+      },
+      "expect": {
+        "error": "invalid_id_token",
+        "reason": "signed with a refused algorithm"
+      }
+    },
+    {
+      "name": "es512_is_refused",
+      "about": "R3: ES512 is not in the list.",
+      "id_token": {
+        "sign_with": "garbage",
+        "header": {
+          "alg": "ES512"
+        }
+      },
+      "expect": {
+        "error": "invalid_id_token",
+        "reason": "signed with a refused algorithm"
+      }
+    },
+    {
+      "name": "forged_signature",
+      "about": "R1: signed by another key under the provider's key ID.",
+      "id_token": {
+        "sign_with": "other",
+        "header": {
+          "kid": "main"
+        }
+      },
+      "expect": {
+        "error": "invalid_id_token",
+        "reason": "bad signature"
+      }
+    },
+    {
+      "name": "unknown_key",
+      "about": "R5: an unknown key ID makes the keys be read again, once.",
+      "id_token": {
+        "sign_with": "other"
+      },
+      "expect": {
+        "error": "invalid_id_token",
+        "reason": "signed with an unknown key"
+      }
+    },
+    {
+      "name": "ambiguous_key",
+      "about": "Without a key ID, two candidate keys are ambiguous.",
+      "publish": [
+        "main",
+        "other"
+      ],
+      "id_token": {
+        "remove_header": [
+          "kid"
+        ]
+      },
+      "expect": {
+        "error": "invalid_id_token",
+        "reason": "bad signature"
+      }
+    },
+    {
+      "name": "short_rsa_key",
+      "about": "E7: an RSA key under 2048 bits is not a candidate.",
+      "publish": [
+        "main",
+        {
+          "public": {
+            "kty": "RSA",
+            "kid": "short",
+            "n": "uFdBLw3gjXQwwWZkCtnQh03euIf69OrpTghdUnkEtm4joXrzs6kCbO521z9APZOBPLVF8QaK_PerslElYl08P1D9i2llV7Go1ksYbD8AQzzAuO5ix5KJfS_CqjAnDD_0U2fLSsZRAQd4WMHlWmOP3h9FXIufHXSrUuB6J1EuIrc",
+            "e": "AQAB"
+          }
+        }
+      ],
+      "id_token": {
+        "sign_with": "garbage",
+        "header": {
+          "alg": "RS256",
+          "kid": "short"
+        }
+      },
+      "expect": {
+        "error": "invalid_id_token",
+        "reason": "signed with an unknown key"
+      }
+    },
+    {
+      "name": "too_long_rsa_key",
+      "about": "E7: an RSA key over 4096 bits is not a candidate.",
+      "publish": [
+        "main",
+        {
+          "public": {
+            "kty": "RSA",
+            "kid": "too-long",
+            "n": "roUW70Ub_jkfhTAvdT_KCNAt3Y7PiFw42ZZL7BIiWFQm8g1lFyS5CeZTPn9fetkMl7Ji5JjBITWhOWJZlunvq9eH5peLlAupV4-QXV124KTKJYlKxijUAo6pdj3cIBSdpIWeWyQkMcpl-vtNwcHiY1te9M3-NONvEWGSmvY4iWk508MSU2qsws_pkHUiQ4NFezj90mdlzx3GAQrNARmPwi8VupHf2ncSP1y1bZ3-C_k_Xt4pOPxCbitvxG1n-l-RADgPYSz4nS7aIY-AbSux2MSQjkcQePUZ2V8LWA0BKBuwI71LOMFvrjYQn8BP0eD4rn434Tu4lVKh1Wt0It4cykkUShBl6sCAOB4xP2lygzEiYYvGUycyS18_RYBt-GkbWAIAwP4P04K0m82NS7aT_z5WHZrw3WKBbqLZmlJbe9k_hWJXZu6lZB8rTxfrtf_vYnlBAe8o_0RlJnQpv7ZQbtMdYK4J4XD_d_pm0ke1huR2gJpSLu6X4FkAQ-bwDsKyqrXT_VjoaAu4wEEnanW3j6Zp6SPAgCZ0PrWFHvZcY3aYwwVgoyXtjE186A_K0lqgJ_-zjPyT58y64l-AUklTN_KB_s4Z6iysK6llntpeZChZcSE5algD4En4V06QeSek5i1Z_FUZBD28ktO9bxP2OGy5839oPKHHTnDBP04y1_uTM3s4jKbXjg9fi-YKnE1hOTv29y4cXl6HkMcdwIYQyJ8Mn6g1ql-0cp51y5OI7oCMTz6JvbgrJniejk5DXhWT",
+            "e": "AQAB"
+          }
+        }
+      ],
+      "id_token": {
+        "sign_with": "garbage",
+        "header": {
+          "alg": "RS256",
+          "kid": "too-long"
+        }
+      },
+      "expect": {
+        "error": "invalid_id_token",
+        "reason": "signed with an unknown key"
+      }
+    },
+    {
+      "name": "key_for_another_use",
+      "about": "E7: a key published for encryption is not a candidate.",
+      "publish": [
+        {
+          "key": "main",
+          "jwk": {
+            "use": "enc"
+          }
+        }
+      ],
+      "expect": {
+        "error": "invalid_id_token",
+        "reason": "signed with an unknown key"
+      }
+    },
+    {
+      "name": "key_without_verify_operation",
+      "about": "E7: a key whose operations exclude verify is not a candidate.",
+      "publish": [
+        {
+          "key": "main",
+          "jwk": {
+            "key_ops": [
+              "sign"
+            ]
+          }
+        }
+      ],
+      "expect": {
+        "error": "invalid_id_token",
+        "reason": "signed with an unknown key"
+      }
+    },
+    {
+      "name": "key_for_another_algorithm",
+      "about": "E7: a key published for another algorithm is not a candidate.",
+      "publish": [
+        {
+          "key": "main",
+          "jwk": {
+            "alg": "RS512"
+          }
+        }
+      ],
+      "expect": {
+        "error": "invalid_id_token",
+        "reason": "signed with an unknown key"
+      }
+    },
+    {
+      "name": "curve_mismatch",
+      "about": "E7: a P-384 key is not a candidate for ES256.",
+      "publish": [
+        "main",
+        "p384"
+      ],
+      "id_token": {
+        "sign_with": "garbage",
+        "header": {
+          "alg": "ES256",
+          "kid": "p384"
+        }
+      },
+      "expect": {
+        "error": "invalid_id_token",
+        "reason": "signed with an unknown key"
+      }
+    },
+    {
+      "name": "missing_id_token",
+      "about": "The token response has no ID token.",
+      "token": {
+        "remove": [
+          "id_token"
+        ]
+      },
+      "expect": {
+        "error": "invalid_id_token",
+        "reason": "missing"
+      }
+    },
+    {
+      "name": "id_token_not_a_jwt",
+      "about": "E9: an ID token that is not a JWT is an invalid ID token.",
+      "id_token": {
+        "raw": "not-a-jwt"
+      },
+      "expect": {
+        "error": "invalid_id_token",
+        "reason": "malformed"
+      }
+    },
+    {
+      "name": "unread_claim_of_the_wrong_type",
+      "about": "E9 (d): openid-client does not read the name claim.",
+      "id_token": {
+        "claims": {
+          "name": 123
+        }
+      },
+      "differs": {
+        "rust": {
+          "error": "invalid_id_token",
+          "reason": "malformed"
+        },
+        "node": {
+          "ok": true
+        },
+        "why": "E9 (d): the crate reads every standard claim, openid-client seven of them"
+      }
+    },
+    {
+      "name": "token_type_mac",
+      "about": "E5: only Bearer and DPoP tokens.",
+      "token": {
+        "fields": {
+          "token_type": "mac"
+        }
+      },
+      "expect": {
+        "error": "unreadable",
+        "step": "token"
+      }
+    },
+    {
+      "name": "token_type_lowercase_bearer",
+      "about": "E5: the token type is read without case.",
+      "token": {
+        "fields": {
+          "token_type": "bearer"
+        }
+      },
+      "expect": {
+        "ok": true
+      }
+    },
+    {
+      "name": "token_type_dpop",
+      "about": "E5: DPoP is accepted.",
+      "token": {
+        "fields": {
+          "token_type": "DPoP"
+        }
+      },
+      "expect": {
+        "ok": true
+      }
+    },
+    {
+      "name": "token_without_type",
+      "about": "A token response without a token type.",
+      "token": {
+        "remove": [
+          "token_type"
+        ]
+      },
+      "expect": {
+        "error": "unreadable",
+        "step": "token"
+      }
+    },
+    {
+      "name": "empty_access_token",
+      "about": "E5: an empty access token.",
+      "token": {
+        "fields": {
+          "access_token": ""
+        }
+      },
+      "expect": {
+        "error": "unreadable",
+        "step": "token"
+      }
+    },
+    {
+      "name": "empty_refresh_token",
+      "about": "E5: an empty refresh token.",
+      "token": {
+        "fields": {
+          "refresh_token": ""
+        }
+      },
+      "expect": {
+        "error": "unreadable",
+        "step": "token"
+      }
+    },
+    {
+      "name": "null_refresh_token_is_absent",
+      "about": "null is an absent field, as everywhere in the crate.",
+      "token": {
+        "fields": {
+          "refresh_token": null
+        }
+      },
+      "expect": {
+        "ok": true
+      }
+    },
+    {
+      "name": "null_expiry_is_absent",
+      "about": "null is an absent field, as everywhere in the crate.",
+      "token": {
+        "fields": {
+          "expires_in": null
+        }
+      },
+      "expect": {
+        "ok": true
+      }
+    },
+    {
+      "name": "null_scope_is_absent",
+      "about": "null is an absent field, as everywhere in the crate.",
+      "token": {
+        "fields": {
+          "scope": null
+        }
+      },
+      "expect": {
+        "ok": true
+      }
+    },
+    {
+      "name": "token_refused_with_an_oauth_error",
+      "about": "E10: an OAuth error in the body is a refusal.",
+      "token": {
+        "reply": {
+          "status": 400,
+          "content_type": "application/json",
+          "body": "{\"error\":\"invalid_grant\"}"
+        }
+      },
+      "expect": {
+        "error": "token_refused",
+        "oauth_error": "invalid_grant"
+      }
+    },
+    {
+      "name": "token_refused_without_a_body",
+      "about": "E10: an empty error is a refusal.",
+      "token": {
+        "reply": {
+          "status": 401,
+          "content_type": "application/json",
+          "body": ""
+        }
+      },
+      "expect": {
+        "error": "token_refused"
+      }
+    },
+    {
+      "name": "token_endpoint_error_page",
+      "about": "E10: an error page is unreadable.",
+      "token": {
+        "reply": {
+          "status": 500,
+          "content_type": "text/html",
+          "body": "<html>Internal error</html>"
+        }
+      },
+      "expect": {
+        "error": "unreadable",
+        "step": "token"
+      }
+    },
+    {
+      "name": "token_success_as_html",
+      "about": "E10: a success that is not JSON is a refusal.",
+      "token": {
+        "reply": {
+          "status": 200,
+          "content_type": "text/html",
+          "body": "{\"access_token\":\"access-123\",\"token_type\":\"Bearer\"}"
+        }
+      },
+      "expect": {
+        "error": "token_refused"
+      }
+    },
+    {
+      "name": "email_from_userinfo",
+      "about": "The email comes from userinfo when the ID token lacks it.",
+      "id_token": {
+        "remove": [
+          "email",
+          "email_verified"
+        ]
+      },
+      "userinfo": {},
+      "expect": {
+        "ok": true,
+        "email": "jane.doe@example.test"
+      }
+    },
+    {
+      "name": "userinfo_about_another_person",
+      "about": "Userinfo must be about the same person.",
+      "id_token": {
+        "remove": [
+          "email",
+          "email_verified"
+        ]
+      },
+      "userinfo": {
+        "claims": {
+          "sub": "someone-else"
+        }
+      },
+      "expect": {
+        "error": "subject_mismatch"
+      }
+    },
+    {
+      "name": "userinfo_unauthorized",
+      "about": "E10: a refused userinfo request.",
+      "id_token": {
+        "remove": [
+          "email",
+          "email_verified"
+        ]
+      },
+      "userinfo": {
+        "reply": {
+          "status": 401,
+          "content_type": "application/json",
+          "body": ""
+        }
+      },
+      "expect": {
+        "error": "status",
+        "step": "userinfo",
+        "status": 401
+      }
+    },
+    {
+      "name": "userinfo_as_html",
+      "about": "E10: userinfo of another content type.",
+      "id_token": {
+        "remove": [
+          "email",
+          "email_verified"
+        ]
+      },
+      "userinfo": {
+        "reply": {
+          "status": 200,
+          "content_type": "text/html",
+          "body": "{\"sub\":\"$subject\"}"
+        }
+      },
+      "expect": {
+        "error": "status",
+        "step": "userinfo",
+        "status": 200
+      }
+    },
+    {
+      "name": "signed_userinfo_rs256",
+      "about": "R4: signed userinfo, RS256.",
+      "id_token": {
+        "remove": [
+          "email",
+          "email_verified"
+        ]
+      },
+      "userinfo": {
+        "signed": {
+          "sign_with": "main"
+        }
+      },
+      "expect": {
+        "ok": true,
+        "email": "jane.doe@example.test"
+      }
+    },
+    {
+      "name": "signed_userinfo_es256",
+      "about": "R4: signed userinfo takes the same algorithms as the ID token.",
+      "publish": [
+        "main",
+        "p256"
+      ],
+      "id_token": {
+        "remove": [
+          "email",
+          "email_verified"
+        ]
+      },
+      "userinfo": {
+        "signed": {
+          "sign_with": "p256"
+        }
+      },
+      "expect": {
+        "ok": true,
+        "email": "jane.doe@example.test"
+      }
+    },
+    {
+      "name": "signed_userinfo_without_issuer",
+      "about": "E11: signed userinfo must name the provider.",
+      "id_token": {
+        "remove": [
+          "email",
+          "email_verified"
+        ]
+      },
+      "userinfo": {
+        "signed": {
+          "sign_with": "main"
+        },
+        "remove": [
+          "iss"
+        ]
+      },
+      "expect": {
+        "error": "unreadable",
+        "step": "userinfo"
+      }
+    },
+    {
+      "name": "signed_userinfo_without_audience",
+      "about": "E11: signed userinfo must name this client.",
+      "id_token": {
+        "remove": [
+          "email",
+          "email_verified"
+        ]
+      },
+      "userinfo": {
+        "signed": {
+          "sign_with": "main"
+        },
+        "remove": [
+          "aud"
+        ]
+      },
+      "expect": {
+        "error": "unreadable",
+        "step": "userinfo"
+      }
+    },
+    {
+      "name": "signed_userinfo_forged",
+      "about": "Signed userinfo with a bad signature.",
+      "id_token": {
+        "remove": [
+          "email",
+          "email_verified"
+        ]
+      },
+      "userinfo": {
+        "signed": {
+          "sign_with": "other",
+          "header": {
+            "kid": "main"
+          }
+        }
+      },
+      "expect": {
+        "error": "unreadable",
+        "step": "userinfo"
+      }
+    },
+    {
+      "name": "signed_userinfo_expired",
+      "about": "Residual: openid-client checks the times of signed userinfo.",
+      "id_token": {
+        "remove": [
+          "email",
+          "email_verified"
+        ]
+      },
+      "userinfo": {
+        "signed": {
+          "sign_with": "main"
+        },
+        "claims": {
+          "exp": "$now-120"
+        }
+      },
+      "differs": {
+        "rust": {
+          "ok": true,
+          "email": "jane.doe@example.test"
+        },
+        "node": {
+          "error": "unreadable",
+          "step": "userinfo"
+        },
+        "why": "openid-client checks exp in signed userinfo; openidconnect does not"
+      }
+    },
+    {
+      "name": "redirect_url_with_query",
+      "about": "E6: a callback with a query is refused when the sign-in starts.",
+      "redirect_url": "https://app.example.test/login/oidc/keycloak/callback?tenant=a",
+      "expect": {
+        "error": "invalid_redirect_url"
+      }
+    },
+    {
+      "name": "redirect_url_with_empty_query",
+      "about": "E6: even an empty query.",
+      "redirect_url": "https://app.example.test/login/oidc/keycloak/callback?",
+      "expect": {
+        "error": "invalid_redirect_url"
+      }
+    },
+    {
+      "name": "discovery_with_an_invalid_unused_field",
+      "about": "E8: only the fields one-auth uses are read.",
+      "discovery": {
+        "op_tos_uri": ""
+      },
+      "expect": {
+        "ok": true
+      }
+    },
+    {
+      "name": "discovery_without_unused_required_fields",
+      "about": "E8: fields one-auth does not use may be missing.",
+      "discovery_remove": [
+        "response_types_supported",
+        "subject_types_supported",
+        "id_token_signing_alg_values_supported"
+      ],
+      "expect": {
+        "ok": true
+      }
+    }
+  ]
+}

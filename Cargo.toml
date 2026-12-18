@@ -1,6 +1,6 @@
 [package]
 name = "one-auth"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.95"
 description = "One authentication standard for web applications: OpenID Connect, trusted proxies and Cloudflare Access, chosen by configuration"
@@ -17,17 +17,28 @@ members = ["e2e"]
 default-members = ["."]
 
 [dependencies]
+base64 = "0.22"
 chrono = { version = "0.4.38", default-features = false, features = ["clock", "std", "wasmbind"] }
 http = "1.1"
 ipnet = "2.9"
 oauth2 = { version = "5", default-features = false }
-openidconnect = { version = "4.1", default-features = false, features = ["accept-string-booleans"] }
+# Dates written as text are accepted in profile claims, as Auth0 sends `updated_at`; the token's
+# own times are still required to be numbers (`keys::checked_times`).
+openidconnect = { version = "4.1", default-features = false, features = [
+    "accept-rfc3339-timestamps",
+    "accept-string-booleans",
+] }
 serde = { version = "1.0.200", features = ["derive"] }
 serde_json = "1.0.120"
 subtle = "2.6"
 url = "2.5"
 
 [dev-dependencies]
+# The shared sign-in scenarios sign tokens with every allowed key type, with the versions
+# openidconnect itself uses.
+ed25519-dalek = "3"
+p256 = "0.14"
+p384 = "0.14"
 pollster = "0.4"
 rand = "0.8"
 rsa = "0.9"
