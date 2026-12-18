@@ -2,6 +2,10 @@
   "realm": "one-auth",
   "enabled": true,
   "sslRequired": "none",
+  "groups": [
+    { "name": "admins", "subGroups": [{ "name": "pxe" }] },
+    { "name": "operators" }
+  ],
   "users": [
     {
       "username": "alice",
@@ -10,6 +14,7 @@
       "emailVerified": true,
       "firstName": "Alice",
       "lastName": "Example",
+      "groups": ["/admins/pxe", "/operators"],
       "credentials": [{ "type": "password", "value": "alice-e2e-password", "temporary": false }]
     },
     {
@@ -34,7 +39,21 @@
       "standardFlowEnabled": true,
       "directAccessGrantsEnabled": false,
       "redirectUris": ["http://localhost:8787/callback"],
-      "attributes": { "pkce.code.challenge.method": "S256" }
+      "attributes": { "pkce.code.challenge.method": "S256" },
+      "protocolMappers": [
+        {
+          "name": "groups in the ID token only, full paths",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-group-membership-mapper",
+          "config": {
+            "claim.name": "groups",
+            "full.path": "true",
+            "id.token.claim": "true",
+            "access.token.claim": "false",
+            "userinfo.token.claim": "false"
+          }
+        }
+      ]
     },
     {
       "clientId": "one-auth-userinfo",
@@ -72,6 +91,18 @@
             "user.attribute": "emailVerified",
             "claim.name": "email_verified",
             "jsonType.label": "boolean",
+            "id.token.claim": "false",
+            "access.token.claim": "false",
+            "userinfo.token.claim": "true"
+          }
+        },
+        {
+          "name": "groups at userinfo only, short names",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-group-membership-mapper",
+          "config": {
+            "claim.name": "memberOf",
+            "full.path": "false",
             "id.token.claim": "false",
             "access.token.claim": "false",
             "userinfo.token.claim": "true"

@@ -9,6 +9,12 @@ use one_auth_e2e::{Browser, CALLBACK, ISSUER, http, oidc};
 const ALICE: (&str, &str) = ("alice", "alice-e2e-password");
 const MALLORY: (&str, &str) = ("mallory", "mallory-e2e-password");
 
+/// Keycloak does not promise an order.
+fn sorted(mut groups: Vec<String>) -> Vec<String> {
+    groups.sort();
+    groups
+}
+
 fn with_state(query: &str, state: &str) -> String {
     let pairs = url::form_urlencoded::parse(query.as_bytes()).map(|(name, value)| {
         let value = if name == "state" {
@@ -46,11 +52,26 @@ async fn signs_in_with_keycloak() {
     assert!(login.auth_time.is_some());
     assert!(!login.reauthenticated);
     assert_eq!(login.data.as_deref(), Some("invitation-token"));
+    // The client's mapper puts them in the ID token only, with full paths.
+    assert_eq!(sorted(login.groups), ["/admins/pxe", "/operators"]);
 }
 
 #[tokio::test]
 #[ignore = "needs Keycloak on localhost:8080, as in CI"]
-async fn reads_the_email_from_userinfo() {
+async fn a_person_in_no_group_has_no_groups() {
+    let (oidc, http, browser) = (oidc(), http(), Browser::new());
+    let begin = oidc
+        .begin(&http, "keycloak", CALLBACK, BeginOptions::default())
+        .await
+        .unwrap();
+    let query = browser.sign_in(&begin.authorization_url, MALLORY.0, MALLORY.1).await;
+    let login = oidc.finish(&http, "keycloak", begin.pending, &query).await.unwrap();
+    assert!(login.groups.is_empty());
+}
+
+#[tokio::test]
+#[ignore = "needs Keycloak on localhost:8080, as in CI"]
+async fn reads_the_email_and_groups_from_userinfo() {
     let (oidc, http, browser) = (oidc(), http(), Browser::new());
     let begin = oidc
         .begin(&http, "keycloak-userinfo", CALLBACK, BeginOptions::default())
@@ -63,6 +84,8 @@ async fn reads_the_email_from_userinfo() {
         .unwrap();
     assert_eq!(login.identity.email.as_deref(), Some("alice@example.test"));
     assert!(login.identity.email_verified);
+    // This client's mapper puts them at userinfo only, with short names, under `memberOf`.
+    assert_eq!(sorted(login.groups), ["operators", "pxe"]);
 }
 
 #[tokio::test]
