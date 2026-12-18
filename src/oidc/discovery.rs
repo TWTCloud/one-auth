@@ -14,6 +14,7 @@ use url::Url;
 use crate::error::{Error, Step};
 use crate::fetch;
 use crate::keys::KeyCache;
+use crate::retry::Attempts;
 
 /// How long a discovery document is trusted before it is read again.
 const MAX_AGE: TimeDelta = TimeDelta::hours(24);
@@ -22,9 +23,16 @@ const MAX_AGE: TimeDelta = TimeDelta::hours(24);
 pub(super) struct Discovery {
     issuer: IssuerUrl,
     loopback: bool,
-    cached: Mutex<Option<Arc<Discovered>>>,
+    state: Mutex<State>,
 }
 
+#[derive(Default)]
+struct State {
+    discovered: Option<Arc<Discovered>>,
+    attempts: Attempts,
+}
+
+#[derive(Clone)]
 pub(super) struct Discovered {
     /// The issuer as the provider writes it, which may differ from the configured one by a
     /// trailing slash.
@@ -52,24 +60,44 @@ impl Discovery {
         Ok(Self {
             loopback: fetch::is_loopback(&url),
             issuer: IssuerUrl::new(issuer.to_owned()).map_err(|_| Error::settings(setting, "must be an HTTPS URL"))?,
-            cached: Mutex::new(None),
+            state: Mutex::default(),
         })
     }
 
-    /// The discovery document, read again once a day.
+    /// The discovery document, read again once a day. While the provider fails, the last good
+    /// document keeps serving, and a provider never reached is tried again after a minute.
     pub(super) async fn get<C>(&self, http: &C) -> Result<Arc<Discovered>, Error>
     where
         C: for<'c> AsyncHttpClient<'c>,
     {
-        let cached = self.lock().clone();
-        if let Some(discovered) = &cached
-            && Utc::now() - discovered.at < MAX_AGE
-        {
-            return Ok(Arc::clone(discovered));
+        let now = Utc::now();
+        let stale = {
+            let mut state = self.lock();
+            match state.discovered.clone() {
+                Some(discovered) if now - discovered.at < MAX_AGE => return Ok(discovered),
+                Some(discovered) => {
+                    if !state.attempts.start_refresh(now) {
+                        return Ok(discovered);
+                    }
+                    Some(discovered)
+                }
+                None => {
+                    state.attempts.start_first(now, Step::Discovery)?;
+                    None
+                }
+            }
+        };
+        match self.fetch(http, stale.as_deref()).await {
+            Ok(discovered) => {
+                let discovered = Arc::new(discovered);
+                self.lock().discovered = Some(Arc::clone(&discovered));
+                Ok(discovered)
+            }
+            Err(error) => {
+                self.lock().attempts.failed(now);
+                stale.ok_or(error)
+            }
         }
-        let discovered = Arc::new(self.fetch(http, cached.as_deref()).await?);
-        *self.lock() = Some(Arc::clone(&discovered));
-        Ok(discovered)
     }
 
     async fn fetch<C>(&self, http: &C, previous: Option<&Discovered>) -> Result<Discovered, Error>
@@ -115,8 +143,20 @@ impl Discovery {
         })
     }
 
-    fn lock(&self) -> MutexGuard<'_, Option<Arc<Discovered>>> {
-        self.cached.lock().unwrap_or_else(PoisonError::into_inner)
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Pretends the document was read, and every attempt made, `by` earlier.
+    #[cfg(test)]
+    pub(super) fn backdate(&self, by: TimeDelta) {
+        let mut state = self.lock();
+        if let Some(discovered) = state.discovered.take() {
+            let mut discovered = Arc::unwrap_or_clone(discovered);
+            discovered.at -= by;
+            state.discovered = Some(Arc::new(discovered));
+        }
+        state.attempts.backdate(by);
     }
 }
 

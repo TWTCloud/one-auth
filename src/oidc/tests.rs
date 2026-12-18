@@ -564,6 +564,41 @@ fn insecure_endpoint_is_refused() {
 }
 
 #[test]
+fn failed_discovery_is_retried_after_a_minute_only() {
+    let oidc = oidc(|_| {});
+    let http = MockHttp::new().reply(Method::GET, DISCOVERY, 503, "{}");
+    let begin = || block_on(oidc.begin(&http, "keycloak", CALLBACK, BeginOptions::default())).err();
+    assert!(matches!(begin(), Some(Error::Status { status: 503, .. })));
+    assert!(matches!(
+        begin(),
+        Some(Error::Unreachable {
+            step: Step::Discovery,
+            ..
+        })
+    ));
+    assert_eq!(http.count(DISCOVERY), 1);
+}
+
+#[test]
+fn last_good_discovery_serves_while_the_provider_fails() {
+    let flow = Flow::new();
+    let Protocol::OpenIdConnect(discovery) = &flow.oidc.providers[0].protocol else {
+        panic!("an OpenID Connect provider");
+    };
+    discovery.backdate(TimeDelta::hours(25));
+    flow.http.set(Method::GET, DISCOVERY, 500, "{}");
+    let begin = || {
+        block_on(
+            flow.oidc
+                .begin(&flow.http, "keycloak", CALLBACK, BeginOptions::default()),
+        )
+    };
+    assert!(begin().is_ok());
+    assert!(begin().is_ok());
+    assert_eq!(flow.http.count(DISCOVERY), 2, "asked again once, not on every sign-in");
+}
+
+#[test]
 fn discovery_is_cached() {
     let flow = Flow::new();
     block_on(

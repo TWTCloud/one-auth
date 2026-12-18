@@ -115,7 +115,7 @@ Rules:
 ### Sign-in
 
 1. The application asks to sign in with a provider name and its callback URL. It may ask for reauthentication, and give a value to carry through the round trip, such as an invitation token or a page to return to.
-2. Discovery reads `{issuer}/.well-known/openid-configuration`. The document's `issuer` must equal the configured issuer. A difference of one trailing slash is tolerated, since Authentik's issuers end with `/`, and the document's value is then used. Discovery is cached for 24 hours.
+2. Discovery reads `{issuer}/.well-known/openid-configuration`. The document's `issuer` must equal the configured issuer. A difference of one trailing slash is tolerated, since Authentik's issuers end with `/`, and the document's value is then used. Discovery is cached for 24 hours; while the provider fails, the last good document keeps serving.
 3. The issuer and every endpoint (authorization, token, userinfo, keys) must be HTTPS. Plain HTTP is accepted only for a loopback issuer (`localhost`, `127.0.0.1`, `[::1]`) whose endpoints are loopback too, for tests.
 4. The authorization request carries `response_type=code`, `client_id`, `redirect_uri`, `scope` (`openid` plus the configured scopes), `state`, `nonce`, and `code_challenge` with `code_challenge_method=S256`. Reauthentication adds `prompt=login` and `max_age=0`.
 5. The application keeps the pending login (see below) and redirects the browser.
@@ -132,7 +132,7 @@ Rules:
    - `iss` differs from the issuer, or is missing while the discovery document announces it (`authorization_response_iss_parameter_supported`, [RFC 9207](https://www.rfc-editor.org/rfc/rfc9207));
    - `code` is missing.
 3. The token request sends the code, the PKCE verifier and the same `redirect_uri`. The client authenticates with `client_secret_basic`, or with `client_secret_post` when the provider does not offer basic.
-4. The ID token is checked: signature with the provider's keys (RS256, RS384, RS512, PS256, PS384, PS512, ES256, ES384 or EdDSA; never HMAC or `none`), `iss`, `aud` containing the client ID and no other audience, `azp` equal to the client ID when present, `exp`, `nonce`, and a non-empty `sub`. An unknown key ID makes the keys be fetched again, at most once a minute.
+4. The ID token is checked: signature with the provider's keys (RS256, RS384, RS512, PS256, PS384, PS512, ES256, ES384 or EdDSA; never HMAC or `none`), `iss`, `aud` containing the client ID and no other audience, `azp` equal to the client ID when present, `exp`, `nonce`, and a non-empty `sub`. The keys are fetched again once a day, and on an unknown key ID; while that fails, the last good keys keep serving.
 5. When the ID token has no `email` or no `email_verified`, the userinfo endpoint is read, and its `sub` must equal the ID token's. Its email replaces the ID token's, and so does its `email_verified` when it gives one; an explicit `false` in the ID token otherwise stands. Authelia, for one, only puts the email there.
 6. The application deletes the pending login: it is used once.
 
@@ -170,7 +170,7 @@ GitHub only offers OAuth2: `{issuer}/login/oauth/authorize` and `{issuer}/login/
 ### Cloudflare Access
 
 - The `Cf-Access-Jwt-Assertion` header carries a JWT signed by Cloudflare. It must appear once.
-- The keys come from `{team_domain}/cdn-cgi/access/certs`. They are cached, and fetched again on an unknown key ID at most once a minute.
+- The keys come from `{team_domain}/cdn-cgi/access/certs`. They are fetched again once a day, and on an unknown key ID; while that fails, the last good keys keep serving.
 - The token is checked: signature, `iss` equal to the team domain, `aud` containing the application's AUD tag, and `exp`. A token without `sub`, such as a service token, is refused.
 - The email comes from the `email` claim. Access sends no `email_verified`, so the email is verified only with `assume_email_verified`.
 - When the header is absent, there is no identity. When it is present but invalid, the request is refused, with no fallback to another mode.
@@ -183,6 +183,7 @@ GitHub only offers OAuth2: `{issuer}/login/oauth/authorize` and `{issuer}/login/
 ## Rules for every implementation
 
 - The HTTP client used to reach providers does not follow redirects.
+- A document fetched from a provider (discovery, keys) is fetched at most once a minute, whatever triggers it, and a failed fetch is not tried again within a minute. Tokens naming unknown keys, or a failing provider, then cannot make the application hammer the provider.
 - Errors and logs contain no secret, token, code or email.
 - Secrets received back, such as `state`, are compared in constant time.
 
