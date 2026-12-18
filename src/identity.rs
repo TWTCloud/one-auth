@@ -27,9 +27,24 @@ impl fmt::Debug for Identity {
     }
 }
 
+/// Trims and lowercases an email address; an empty one is no address.
+pub(crate) fn normalize_email(raw: &str) -> Option<String> {
+    let email = raw.trim().to_lowercase();
+    (!email.is_empty()).then_some(email)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn emails_are_trimmed_and_lowercased() {
+        assert_eq!(
+            normalize_email(" Jane.Doe@Example.TEST "),
+            Some("jane.doe@example.test".into())
+        );
+        assert_eq!(normalize_email("  "), None);
+    }
 
     #[test]
     fn debug_hides_the_email() {
