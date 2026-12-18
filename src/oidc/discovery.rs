@@ -1,0 +1,153 @@
+//! The provider's discovery document and keys, cached for a day.
+
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use chrono::{DateTime, TimeDelta, Utc};
+use http::HeaderValue;
+use http::header::ACCEPT;
+use oauth2::AsyncHttpClient;
+use openidconnect::IssuerUrl;
+use openidconnect::core::CoreProviderMetadata;
+use url::Url;
+
+use crate::error::{Error, Step};
+use crate::fetch;
+use crate::keys::KeyCache;
+
+/// How long a discovery document is trusted before it is read again.
+const MAX_AGE: TimeDelta = TimeDelta::hours(24);
+
+/// The issuer as configured, and what discovery said about it.
+pub(super) struct Discovery {
+    issuer: IssuerUrl,
+    loopback: bool,
+    cached: Mutex<Option<Arc<Discovered>>>,
+}
+
+pub(super) struct Discovered {
+    /// The issuer as the provider writes it, which may differ from the configured one by a
+    /// trailing slash.
+    pub(super) issuer: IssuerUrl,
+    pub(super) metadata: CoreProviderMetadata,
+    pub(super) keys: Arc<KeyCache>,
+    at: DateTime<Utc>,
+}
+
+impl Discovery {
+    pub(super) fn new(issuer: &str, setting: &str) -> Result<Self, Error> {
+        let issuer = issuer.trim();
+        let url = Url::parse(issuer)
+            .ok()
+            .filter(|url| {
+                fetch::is_acceptable(url, true)
+                    && url.username().is_empty()
+                    && url.password().is_none()
+                    && url.query().is_none()
+                    && url.fragment().is_none()
+            })
+            .ok_or_else(|| Error::settings(setting, "must be an HTTPS URL"))?;
+        Ok(Self {
+            loopback: fetch::is_loopback(&url),
+            issuer: IssuerUrl::new(issuer.to_owned()).map_err(|_| Error::settings(setting, "must be an HTTPS URL"))?,
+            cached: Mutex::new(None),
+        })
+    }
+
+    /// The discovery document, read again once a day.
+    pub(super) async fn get<C>(&self, http: &C) -> Result<Arc<Discovered>, Error>
+    where
+        C: for<'c> AsyncHttpClient<'c>,
+    {
+        let cached = self.lock().clone();
+        if let Some(discovered) = &cached
+            && Utc::now() - discovered.at < MAX_AGE
+        {
+            return Ok(Arc::clone(discovered));
+        }
+        let discovered = Arc::new(self.fetch(http, cached.as_deref()).await?);
+        *self.lock() = Some(Arc::clone(&discovered));
+        Ok(discovered)
+    }
+
+    async fn fetch<C>(&self, http: &C, previous: Option<&Discovered>) -> Result<Discovered, Error>
+    where
+        C: for<'c> AsyncHttpClient<'c>,
+    {
+        let unreadable = Error::Unreadable { step: Step::Discovery };
+        let url = self
+            .issuer
+            .join(".well-known/openid-configuration")
+            .map_err(|_| unreadable.clone())?;
+        let accept = [(ACCEPT, HeaderValue::from_static("application/json"))];
+        let body = fetch::get(http, Step::Discovery, url.as_str(), &accept).await?;
+        let metadata: CoreProviderMetadata = serde_json::from_slice(&body).map_err(|_| unreadable.clone())?;
+        let issuer = metadata.issuer().clone();
+        if !same_issuer(issuer.as_str(), self.issuer.as_str()) {
+            return Err(Error::IssuerMismatch);
+        }
+        let token_endpoint = metadata.token_endpoint().ok_or(unreadable)?;
+        let insecure = [
+            metadata.authorization_endpoint().url(),
+            token_endpoint.url(),
+            metadata.jwks_uri().url(),
+        ]
+        .into_iter()
+        .chain(metadata.userinfo_endpoint().map(|endpoint| endpoint.url()))
+        .any(|endpoint| !fetch::is_acceptable(endpoint, self.loopback));
+        if insecure {
+            return Err(Error::InsecureUrl { step: Step::Discovery });
+        }
+        let keys_url = metadata.jwks_uri().url().as_str().to_owned();
+        let keys = match previous {
+            Some(previous) if previous.keys.url() == keys_url => Arc::clone(&previous.keys),
+            _ => Arc::new(KeyCache::new(keys_url)),
+        };
+        Ok(Discovered {
+            issuer,
+            metadata,
+            keys,
+            at: Utc::now(),
+        })
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Option<Arc<Discovered>>> {
+        self.cached.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// Equal, or equal but for one trailing slash: Authentik's issuers end with `/`, and people copy
+/// them without it.
+fn same_issuer(discovered: &str, configured: &str) -> bool {
+    discovered == configured
+        || discovered.strip_suffix('/') == Some(configured)
+        || configured.strip_suffix('/') == Some(discovered)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn issuers_match_but_for_one_trailing_slash() {
+        let issuer = "https://auth.example.test/application/o/app/";
+        assert!(same_issuer(issuer, issuer));
+        assert!(same_issuer(issuer, "https://auth.example.test/application/o/app"));
+        assert!(same_issuer("https://sso.example.test", "https://sso.example.test/"));
+        assert!(!same_issuer(issuer, "https://auth.example.test/application/o/other/"));
+        assert!(!same_issuer("https://sso.example.test//", "https://sso.example.test"));
+    }
+
+    #[test]
+    fn issuer_must_be_https_or_loopback() {
+        assert!(Discovery::new("https://sso.example.test/realms/main", "issuer").is_ok());
+        assert!(Discovery::new("http://localhost:8080/realms/main", "issuer").is_ok());
+        for issuer in [
+            "http://sso.example.test",
+            "sso.example.test",
+            "https://sso.example.test/?realm=main",
+            "https://user:pass@sso.example.test",
+        ] {
+            assert!(Discovery::new(issuer, "issuer").is_err(), "{issuer}");
+        }
+    }
+}

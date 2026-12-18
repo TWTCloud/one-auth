@@ -132,7 +132,7 @@ Rules:
    - `iss` is present and differs from the issuer ([RFC 9207](https://www.rfc-editor.org/rfc/rfc9207));
    - `code` is missing.
 3. The token request sends the code, the PKCE verifier and the same `redirect_uri`. The client authenticates with `client_secret_basic`, or with `client_secret_post` when the provider does not offer basic.
-4. The ID token is checked: signature with the provider's keys (RS256, RS384, RS512, PS256, PS384, PS512, ES256, ES384 or EdDSA; never HMAC or `none`), `iss`, `aud` containing the client ID and no other audience, `azp` equal to the client ID when present, `exp`, and `nonce`. An unknown key ID makes the keys be fetched again, at most once a minute.
+4. The ID token is checked: signature with the provider's keys (RS256, RS384, RS512, PS256, PS384, PS512, ES256, ES384 or EdDSA; never HMAC or `none`), `iss`, `aud` containing the client ID and no other audience, `azp` equal to the client ID when present, `exp`, `nonce`, and a non-empty `sub`. An unknown key ID makes the keys be fetched again, at most once a minute.
 5. When the ID token has no `email` or no `email_verified`, both are read from the userinfo endpoint, whose `sub` must equal the ID token's. Authelia, for one, only puts the email there.
 6. The application deletes the pending login: it is used once.
 
@@ -155,7 +155,7 @@ GitHub only offers OAuth2: `{issuer}/login/oauth/authorize` and `{issuer}/login/
 
 - `GET {api}/user` gives the subject: the numeric `id`, since logins can be renamed.
 - `GET {api}/user/emails` gives the primary email and its `verified` flag; it needs the `user:email` scope.
-- `{api}` is `https://api.github.com` for `https://github.com`, and `{issuer}/api/v3` for GitHub Enterprise Server.
+- `{api}` is `https://api.github.com` for `https://github.com`, `https://api.<host>` for GitHub Enterprise Cloud with data residency (`<host>` ending in `.ghe.com`), and `{issuer}/api/v3` for GitHub Enterprise Server.
 
 ## Proxy mode
 

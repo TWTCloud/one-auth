@@ -2,8 +2,25 @@
 
 use http::{HeaderName, HeaderValue, Method, Request};
 use oauth2::AsyncHttpClient;
+use url::{Host, Url};
 
 use crate::error::{Error, Step};
+
+/// Whether `url` is plain HTTP to the local machine.
+pub(crate) fn is_loopback(url: &Url) -> bool {
+    url.scheme() == "http"
+        && match url.host() {
+            Some(Host::Domain(domain)) => domain == "localhost",
+            Some(Host::Ipv4(address)) => address.is_loopback(),
+            Some(Host::Ipv6(address)) => address.is_loopback(),
+            None => false,
+        }
+}
+
+/// HTTPS, or plain HTTP to the local machine when `loopback_allowed`, as for tests.
+pub(crate) fn is_acceptable(url: &Url, loopback_allowed: bool) -> bool {
+    (url.scheme() == "https" && url.host().is_some()) || (loopback_allowed && is_loopback(url))
+}
 
 /// Sends a `GET` and returns the body of a successful response. Anything else, redirections
 /// included, is an error: following a redirection is the HTTP client's business, and it must not.
@@ -38,6 +55,18 @@ where
 mod tests {
     use super::*;
     use crate::test_support::{MockHttp, block_on};
+
+    #[test]
+    fn loopback_rules() {
+        let url = |text: &str| Url::parse(text).unwrap();
+        assert!(is_acceptable(&url("https://sso.example.test/realms/main"), false));
+        assert!(!is_acceptable(&url("http://sso.example.test"), true));
+        assert!(!is_acceptable(&url("http://localhost:8080"), false));
+        assert!(is_acceptable(&url("http://localhost:8080"), true));
+        assert!(is_acceptable(&url("http://127.0.0.1:8080"), true));
+        assert!(is_acceptable(&url("http://[::1]:8080"), true));
+        assert!(!is_acceptable(&url("http://localhost.example.test"), true));
+    }
 
     #[test]
     fn redirections_are_errors() {

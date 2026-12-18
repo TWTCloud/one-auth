@@ -53,6 +53,10 @@ impl KeyCache {
         }
     }
 
+    pub(crate) fn url(&self) -> &str {
+        &self.url
+    }
+
     /// The cached keys, fetched if there are none yet.
     pub(crate) async fn current<C>(&self, http: &C) -> Result<CoreJsonWebKeySet, Error>
     where

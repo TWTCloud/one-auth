@@ -17,6 +17,7 @@ mod error;
 mod fetch;
 mod identity;
 mod keys;
+pub mod oidc;
 pub mod proxy;
 pub mod settings;
 #[cfg(test)]
