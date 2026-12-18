@@ -1,0 +1,66 @@
+name: release
+
+# Publishes one-auth to crates.io from a `v*` tag on main, never from a workstation.
+# Trusted publishing (OIDC) cannot create a crate, so the first version uses the
+# CARGO_REGISTRY_TOKEN secret of the `crates-io` environment. Once a trusted publisher is
+# configured on crates.io and that secret is deleted, the token comes from OIDC alone.
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    # Deployment rules limit this environment to main and `v*` tags.
+    environment: crates-io
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      HAS_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN != '' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Toolchain
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+      - name: Check the release
+        run: |
+          version=$(cargo metadata --format-version 1 --no-deps --locked \
+            | jq -r '.packages[] | select(.name == "one-auth") | .version')
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "Tag $GITHUB_REF_NAME does not match version $version in Cargo.toml" >&2
+            exit 1
+          fi
+          git fetch --no-tags --quiet origin main
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" FETCH_HEAD; then
+            echo "$GITHUB_SHA is not on main: only reviewed code is published" >&2
+            exit 1
+          fi
+          echo "Publishing one-auth $version from $GITHUB_SHA"
+      - name: Tests
+        run: cargo test --locked
+      - name: Dry run
+        run: cargo publish --locked --package one-auth --dry-run
+      - name: Authenticate with crates.io (trusted publishing)
+        id: auth
+        if: env.HAS_REGISTRY_TOKEN != 'true'
+        uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+      - name: Publish
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN || steps.auth.outputs.token }}
+        run: cargo publish --locked --package one-auth
