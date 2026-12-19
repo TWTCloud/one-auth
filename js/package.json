@@ -1,6 +1,6 @@
 {
   "name": "one-auth",
-  "version": "0.1.0",
+  "version": "0.3.0-beta.1",
   "description": "One authentication standard for Node back-ends: OIDC providers, GitHub, a trusted proxy or Cloudflare Access, with the same settings everywhere.",
   "license": "MIT OR Apache-2.0",
   "repository": {
