@@ -14,7 +14,9 @@ It returns a verified identity, `{ issuer, subject, email?, emailVerified }`, an
 npm install one-auth
 ```
 
-Node 24 or later. The package is ESM, with types for the `node16`, `nodenext` and `bundler` module resolutions. Versions after 0.1.0 are published by CI from a `js-v*` tag, with npm provenance.
+Node 24 or later. The package is ESM, with types for the `node16`, `nodenext` and `bundler` module resolutions. Once npm trusted publishing is configured, CI publishes versions from `js-v*` tags with npm provenance.
+
+[Trying a pre-release / Tester une pré-version](https://github.com/TWTCloud/one-auth/blob/main/docs/pre-releases.md).
 
 ## Settings
 

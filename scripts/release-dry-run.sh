@@ -46,4 +46,6 @@ cargo publish --locked --package one-auth --dry-run
 cd js
 npm ci
 archive=$(npm pack --silent)
-npm publish "./$archive" --dry-run --access public --tag "$dist_tag" --registry https://registry.npmjs.org
+# Registry availability is checked separately. Keep the packaging test valid after publication.
+npm publish "./$archive" --dry-run --provenance --access public --tag "$dist_tag" \
+  --registry https://registry.npmjs.org --offline --cache "$workspace/npm-dry-run-cache"
