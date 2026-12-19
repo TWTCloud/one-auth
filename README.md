@@ -22,7 +22,9 @@ Built on [`openidconnect`](https://crates.io/crates/openidconnect) and [`oauth2`
 cargo add one-auth
 ```
 
-Releases are published by CI from a `v*` tag on `main` (`.github/workflows/release.yml`), never from a workstation: first to crates.io, then as a GitHub release whose notes list the merged pull requests.
+CI publishes the crate to crates.io and then creates a GitHub release from its `v*` tag. To release both packages, use matching `vX.Y.Z` and `js-vX.Y.Z` tags on the same commit on `main`, or append `-beta.N` to both tags for a pre-release. Both manifests must use the same version, and its `X.Y.Z` must match [the planned final version](https://github.com/TWTCloud/one-auth/blob/main/scripts/release-target.txt).
+
+[Trying a pre-release / Tester une pré-version](https://github.com/TWTCloud/one-auth/blob/main/docs/pre-releases.md).
 
 ## Settings
 

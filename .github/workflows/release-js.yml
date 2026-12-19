@@ -4,8 +4,8 @@ name: release-js
 # then creates the GitHub release of that tag with the archive attached.
 # The token comes from npm trusted publishing (OIDC): npm trusts this workflow file in the `npm`
 # environment. npm accepts a trusted publisher only for a package that exists, so the first
-# version is published by hand from the archive of the GitHub release; until the repository
-# variable NPM_TRUSTED_PUBLISHING is `true`, the publish job is skipped.
+# version is published by hand from the archive of the GitHub release using the indicated npm
+# tag. Until the repository variable NPM_TRUSTED_PUBLISHING is `true`, the publish job is skipped.
 
 on:
   push:
@@ -29,31 +29,40 @@ jobs:
         working-directory: js
     outputs:
       archive: ${{ steps.pack.outputs.archive }}
+      version: ${{ steps.release.outputs.version }}
+      npm_tag: ${{ steps.release.outputs.npm_tag }}
+      prerelease: ${{ steps.release.outputs.prerelease }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 26
       - name: Check the release
+        id: release
+        working-directory: .
+        shell: bash
         run: |
-          version=$(node --print "require('./package.json').version")
-          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "js-v$version" ]; then
-            echo "Tag $GITHUB_REF_NAME does not match version $version in js/package.json" >&2
-            exit 1
-          fi
           git fetch --no-tags --quiet origin main
           if ! git merge-base --is-ancestor "$GITHUB_SHA" FETCH_HEAD; then
             echo "$GITHUB_SHA is not on main: only reviewed code is published" >&2
             exit 1
           fi
-          echo "Packing one-auth for Node $version from $GITHUB_SHA"
+          args=(npm --check-registry)
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            args+=(--tag "$GITHUB_REF_NAME")
+          fi
+          python3 scripts/release_version.py "${args[@]}" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
       - run: npm ci
       - run: npm test
       - name: Pack
         id: pack
-        run: echo "archive=$(npm pack --silent)" >> "$GITHUB_OUTPUT"
+        run: |
+          archive=$(npm pack --silent)
+          test -f "$archive"
+          printf 'archive=%s\n' "$archive" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: npm-package
@@ -80,7 +89,11 @@ jobs:
       - name: Publish
         env:
           ARCHIVE: ${{ needs.pack.outputs.archive }}
-        run: npm publish "./$ARCHIVE" --provenance --access public
+          NPM_TAG: ${{ needs.pack.outputs.npm_tag }}
+        run: |
+          test -f "./$ARCHIVE"
+          : "${NPM_TAG:?Missing npm dist-tag}"
+          npm publish "./$ARCHIVE" --provenance --access public --tag "$NPM_TAG"
 
   # Announces a version on GitHub once npm has it, or with the archive to publish by hand while
   # trusted publishing is not set up. A separate job, so that the publish job keeps no write
@@ -103,13 +116,21 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
+          VERSION: ${{ needs.pack.outputs.version }}
+          NPM_TAG: ${{ needs.pack.outputs.npm_tag }}
+          PRERELEASE: ${{ needs.pack.outputs.prerelease }}
           ARCHIVE: ${{ needs.pack.outputs.archive }}
           PUBLISHED: ${{ needs.publish.result }}
+        shell: bash
         run: |
-          version="${TAG#js-v}"
-          if [ "$PUBLISHED" = success ]; then
-            notes="Published on [npm](https://www.npmjs.com/package/one-auth/v/$version), with provenance."
-          else
-            notes="Not published on npm by CI: trusted publishing is not set up yet."
+          flags=(--prerelease="$PRERELEASE")
+          if [ "$PRERELEASE" = true ]; then
+            flags+=(--latest=false)
           fi
-          gh release create "$TAG" "$ARCHIVE" --verify-tag --title "one-auth for Node $version" --generate-notes --notes "$notes"
+          if [ "$PUBLISHED" = success ]; then
+            notes="Published on [npm](https://www.npmjs.com/package/one-auth/v/$VERSION) with provenance and the \`$NPM_TAG\` tag."
+          else
+            notes="The attached npm archive is ready for the first publication with the \`$NPM_TAG\` tag. Trusted publishing is pending."
+          fi
+          gh release create "$TAG" "$ARCHIVE" --verify-tag --title "one-auth for Node $VERSION" "${flags[@]}" \
+            --generate-notes --notes "$notes"
