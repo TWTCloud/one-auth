@@ -115,7 +115,7 @@ jobs:
         run: cargo test --locked -p one-auth-e2e --no-run
       - name: Wait for Keycloak
         run: |
-          for attempt in $(seq 90); do
+          for _ in $(seq 90); do
             if curl --silent --fail http://localhost:8080/realms/one-auth/.well-known/openid-configuration > /dev/null; then
               exit 0
             fi
