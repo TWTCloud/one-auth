@@ -11,7 +11,7 @@ It returns a verified identity, `{ issuer, subject, email?, emailVerified }`, an
 ## Installation
 
 ```sh
-npm install one-auth
+npm install @twtcloud/one-auth
 ```
 
 Node 24 or later. The package is ESM, with types for the `node16`, `nodenext` and `bundler` module resolutions. Once npm trusted publishing is configured, CI publishes versions from `js-v*` tags with npm provenance.
@@ -23,7 +23,7 @@ Node 24 or later. The package is ESM, with types for the `node16`, `nodenext` an
 The same names as every other application of the standard, as `AUTH_*` environment variables or as the `auth` block of a settings file:
 
 ```ts
-import { Oidc, Proxy, readSettings } from 'one-auth';
+import { Oidc, Proxy, readSettings } from '@twtcloud/one-auth';
 
 const settings = readSettings({ env: process.env }); // or readSettings({ auth: config.auth })
 const oidc = await Oidc.create(settings.oidc);       // reads the secret files, checks every setting
@@ -38,7 +38,7 @@ A wrong setting stops the application there, with a `OneAuthError` whose message
 
 ```ts
 import { randomUUID } from 'node:crypto';
-import type { PendingLogin } from 'one-auth';
+import type { PendingLogin } from '@twtcloud/one-auth';
 
 const pendingLogins = new Map<string, PendingLogin>(); // the application's store, 10 minutes, in production
 const cookie = { secure: true, httpOnly: true, sameSite: 'lax', path: '/' } as const;
@@ -114,10 +114,10 @@ Requests to providers use the global `fetch`, follow no redirection and time out
 
 ## Tests of the application
 
-`one-auth/testing` gives a mock OpenID Connect provider, with no network:
+`@twtcloud/one-auth/testing` gives a mock OpenID Connect provider, with no network:
 
 ```ts
-import { MockProvider } from 'one-auth/testing';
+import { MockProvider } from '@twtcloud/one-auth/testing';
 
 const provider = await MockProvider.create({ groupsClaim: 'groups' });
 const oidc = await Oidc.create(readSettings({ env: provider.env('idp') }).oidc, { fetch: provider.fetch });
