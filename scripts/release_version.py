@@ -10,9 +10,12 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 
+CRATE_NAME = "one-auth"
+# npm refuses the unscoped name one-auth as too similar to the existing oneauth package.
+NPM_NAME = "@twtcloud/one-auth"
 REGISTRIES = {
     "crates-io": ("v", "https://index.crates.io/on/e-/one-auth"),
-    "npm": ("js-v", "https://registry.npmjs.org/one-auth"),
+    "npm": ("js-v", "https://registry.npmjs.org/@twtcloud%2fone-auth"),
 }
 NUMBER = r"(?:0|[1-9][0-9]*)"
 VERSION = re.compile(rf"(?P<core>{NUMBER}\.{NUMBER}\.{NUMBER})(?P<beta>-beta\.{NUMBER})?")
@@ -40,8 +43,10 @@ def load_release(root: Path, registry: str, tag: str | None = None) -> Release:
     with (root / "Cargo.toml").open("rb") as manifest:
         crate = tomllib.load(manifest)["package"]
     npm = json.loads((root / "js/package.json").read_text(encoding="utf-8"))
-    if crate.get("name") != "one-auth" or npm.get("name") != "one-auth":
-        raise ReleaseError("Both manifests must name one-auth")
+    if crate.get("name") != CRATE_NAME:
+        raise ReleaseError(f"Cargo.toml must name {CRATE_NAME}")
+    if npm.get("name") != NPM_NAME:
+        raise ReleaseError(f"js/package.json must name {NPM_NAME}")
 
     version = crate["version"]
     if version != npm["version"]:

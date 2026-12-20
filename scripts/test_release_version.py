@@ -17,9 +17,9 @@ class ReleaseVersionTests(unittest.TestCase):
         (self.root / "js").mkdir()
         (self.root / "scripts").mkdir()
 
-    def write_manifests(self, crate, npm=None, target="0.3.0"):
+    def write_manifests(self, crate, npm=None, target="0.3.0", npm_name="@twtcloud/one-auth"):
         (self.root / "Cargo.toml").write_text(f'[package]\nname = "one-auth"\nversion = "{crate}"\n')
-        (self.root / "js/package.json").write_text(json.dumps({"name": "one-auth", "version": npm or crate}))
+        (self.root / "js/package.json").write_text(json.dumps({"name": npm_name, "version": npm or crate}))
         (self.root / "scripts/release-target.txt").write_text(f"{target}\n")
 
     def test_beta_routes_to_next_and_github_prerelease(self):
@@ -72,6 +72,12 @@ class ReleaseVersionTests(unittest.TestCase):
                 self.write_manifests(version)
                 load_release(self.root, "npm")
 
+    def test_npm_package_keeps_its_scope(self):
+        self.write_manifests("0.3.0-beta.1", npm_name="one-auth")
+        for registry in ("crates-io", "npm"):
+            with self.subTest(registry=registry), self.assertRaisesRegex(ReleaseError, "must name @twtcloud/one-auth"):
+                load_release(self.root, registry)
+
     def test_tag_must_match_registry_and_version(self):
         self.write_manifests("0.3.0-beta.1")
         for registry, tag in [("crates-io", "js-v0.3.0-beta.1"), ("npm", "js-v0.3.0")]:
@@ -106,12 +112,12 @@ class RegistryTests(unittest.TestCase):
             check_registry(Release("0.3.0", "0.3.0"), "npm")
 
     def test_missing_npm_package_allows_its_first_version(self):
-        missing = HTTPError("https://registry.npmjs.org/one-auth", 404, "Not Found", None, None)
+        missing = HTTPError("https://registry.npmjs.org/@twtcloud%2fone-auth", 404, "Not Found", None, None)
         with patch("release_version.urlopen", side_effect=missing):
             check_registry(Release("0.3.0-beta.1", "0.3.0"), "npm")
 
     def test_failed_or_invalid_registry_response_does_not_appear_empty(self):
-        unavailable = HTTPError("https://registry.npmjs.org/one-auth", 503, "Unavailable", None, None)
+        unavailable = HTTPError("https://registry.npmjs.org/@twtcloud%2fone-auth", 503, "Unavailable", None, None)
         for error in (unavailable, URLError("timeout")):
             with self.subTest(error=error), patch("release_version.urlopen", side_effect=error):
                 with self.assertRaisesRegex(ReleaseError, "Unable to check npm"):

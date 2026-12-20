@@ -97,7 +97,7 @@ if let Some(identity) = proxy.authenticate(&http, peer, &headers).await? {
 
 ## Node back-ends
 
-The same standard, with the same settings and the same tests, for TypeScript and JavaScript back-ends on Node 24 or later: the npm package in [`js/`](js/README.md), which works with any framework, such as Fastify or Hono.
+The same standard, with the same settings and the same tests, for TypeScript and JavaScript back-ends on Node 24 or later: the npm package `@twtcloud/one-auth`, in [`js/`](js/README.md), which works with any framework, such as Fastify or Hono.
 
 ## Minimum supported Rust version
 

@@ -1,5 +1,5 @@
 {
-  "name": "one-auth",
+  "name": "@twtcloud/one-auth",
   "version": "0.3.0-beta.1",
   "description": "One authentication standard for Node back-ends: OIDC providers, GitHub, a trusted proxy or Cloudflare Access, with the same settings everywhere.",
   "license": "MIT OR Apache-2.0",
@@ -35,6 +35,9 @@
     "LICENSE-APACHE",
     "LICENSE-MIT"
   ],
+  "publishConfig": {
+    "access": "public"
+  },
   "scripts": {
     "test": "node --test \"src/**/*.test.ts\"",
     "test:e2e": "node --test \"e2e/**/*.test.ts\"",

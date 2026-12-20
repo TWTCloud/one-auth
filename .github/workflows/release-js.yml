@@ -128,7 +128,7 @@ jobs:
             flags+=(--latest=false)
           fi
           if [ "$PUBLISHED" = success ]; then
-            notes="Published on [npm](https://www.npmjs.com/package/one-auth/v/$VERSION) with provenance and the \`$NPM_TAG\` tag."
+            notes="Published on [npm](https://www.npmjs.com/package/@twtcloud/one-auth/v/$VERSION) with provenance and the \`$NPM_TAG\` tag."
           else
             notes="The attached npm archive is ready for the first publication with the \`$NPM_TAG\` tag. Trusted publishing is pending."
           fi
