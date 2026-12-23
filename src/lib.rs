@@ -24,6 +24,8 @@ pub mod oidc;
 pub mod proxy;
 mod retry;
 pub mod settings;
+#[cfg(feature = "webauthn")]
+pub mod webauthn;
 #[cfg(test)]
 mod test_support;
 

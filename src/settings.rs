@@ -122,12 +122,29 @@ pub struct LocalSettings {
     /// Keep password sign-in, at least for a break-glass account. `true` by default.
     #[serde(default = "enabled_by_default")]
     pub enabled: bool,
+    /// Security keys and passkeys, on when set.
+    #[serde(default)]
+    pub webauthn: Option<WebAuthnSettings>,
+}
+
+/// The `auth.local.webauthn` block.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WebAuthnSettings {
+    /// The domain the credentials are bound to: changing it loses them all.
+    pub rp_id: String,
+    /// The name shown by the browser. The relying party ID by default.
+    #[serde(default)]
+    pub rp_name: Option<String>,
+    /// The exact origins of the pages that may use the credentials.
+    pub origins: Vec<String>,
 }
 
 impl Default for LocalSettings {
     fn default() -> Self {
         Self {
             enabled: enabled_by_default(),
+            webauthn: None,
         }
     }
 }
@@ -218,6 +235,23 @@ impl AuthSettings {
             (Some(_), None) => return Err(Error::settings(AUDIENCE, "is missing")),
         };
 
+        const RP_ID: &str = "AUTH_LOCAL_WEBAUTHN_RP_ID";
+        const ORIGINS: &str = "AUTH_LOCAL_WEBAUTHN_ORIGINS";
+        let webauthn = match (
+            vars.get(RP_ID),
+            vars.get("AUTH_LOCAL_WEBAUTHN_RP_NAME"),
+            vars.list(ORIGINS)?,
+        ) {
+            (None, None, None) => None,
+            (None, _, _) => return Err(Error::settings(RP_ID, "is missing")),
+            (Some(_), _, None) => return Err(Error::settings(ORIGINS, "is missing")),
+            (Some(rp_id), rp_name, Some(origins)) => Some(WebAuthnSettings {
+                rp_id,
+                rp_name,
+                origins,
+            }),
+        };
+
         Ok(Self {
             oidc: OidcSettings { providers },
             proxy: ProxySettings {
@@ -229,6 +263,7 @@ impl AuthSettings {
             },
             local: LocalSettings {
                 enabled: vars.boolean("AUTH_LOCAL_ENABLED")?.unwrap_or_else(enabled_by_default),
+                webauthn,
             },
         })
     }
@@ -327,7 +362,14 @@ mod tests {
                 "audience": "aud-tag"
             }
         },
-        "local": { "enabled": false }
+        "local": {
+            "enabled": false,
+            "webauthn": {
+                "rp_id": "example.test",
+                "rp_name": "Example",
+                "origins": ["https://app.example.test", "https://admin.example.test"]
+            }
+        }
     }"#;
 
     const VARIABLES: &[(&str, &str)] = &[
@@ -352,6 +394,12 @@ mod tests {
         ),
         ("AUTH_PROXY_CLOUDFLARE_ACCESS_AUDIENCE", "aud-tag"),
         ("AUTH_LOCAL_ENABLED", "false"),
+        ("AUTH_LOCAL_WEBAUTHN_RP_ID", "example.test"),
+        ("AUTH_LOCAL_WEBAUTHN_RP_NAME", "Example"),
+        (
+            "AUTH_LOCAL_WEBAUTHN_ORIGINS",
+            "https://app.example.test, https://admin.example.test",
+        ),
     ];
 
     fn vars(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> + use<> {
@@ -483,6 +531,27 @@ mod tests {
         )])));
         assert_eq!(setting, "AUTH_PROXY_TRUSTED_NETWORKS");
         assert!(serde_json::from_str::<AuthSettings>(r#"{"proxy": {"trusted_networks": ["proxy.local"]}}"#).is_err());
+    }
+
+    #[test]
+    fn webauthn_needs_rp_id_and_origins() {
+        let (setting, problem) = settings_error(AuthSettings::from_vars(vars(&[(
+            "AUTH_LOCAL_WEBAUTHN_ORIGINS",
+            "https://app.example.test",
+        )])));
+        assert_eq!(setting, "AUTH_LOCAL_WEBAUTHN_RP_ID");
+        assert_eq!(problem, "is missing");
+        let (setting, _) = settings_error(AuthSettings::from_vars(vars(&[(
+            "AUTH_LOCAL_WEBAUTHN_RP_ID",
+            "example.test",
+        )])));
+        assert_eq!(setting, "AUTH_LOCAL_WEBAUTHN_ORIGINS");
+        let settings = AuthSettings::from_vars(vars(&[
+            ("AUTH_LOCAL_WEBAUTHN_RP_ID", "example.test"),
+            ("AUTH_LOCAL_WEBAUTHN_ORIGINS", "https://example.test"),
+        ]))
+        .unwrap();
+        assert_eq!(settings.local.webauthn.and_then(|webauthn| webauthn.rp_name), None);
     }
 
     #[test]

@@ -90,6 +90,13 @@ pub enum Error {
         /// What is wrong with it.
         reason: &'static str,
     },
+    /// The security key or passkey was asked for more than 5 minutes ago.
+    CeremonyExpired,
+    /// The security key or passkey was refused.
+    InvalidCredential {
+        /// What is wrong with the response or the stored credential.
+        reason: &'static str,
+    },
 }
 
 /// A request the library makes to a provider.
@@ -153,6 +160,8 @@ impl fmt::Display for Error {
             }
             Self::MalformedHeader => f.write_str("the proxy sent a duplicated or malformed identity header"),
             Self::InvalidAccessToken { reason } => write!(f, "the Cloudflare Access token is invalid: {reason}"),
+            Self::CeremonyExpired => f.write_str("the security key or passkey was asked for more than 5 minutes ago"),
+            Self::InvalidCredential { reason } => write!(f, "the security key or passkey was refused: {reason}"),
         }
     }
 }
