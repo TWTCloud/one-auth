@@ -68,6 +68,17 @@ export interface CloudflareAccessSettings {
 
 export interface LocalSettings {
   enabled: boolean;
+  /** Security keys and passkeys, on when set. */
+  webauthn?: WebAuthnSettings;
+}
+
+export interface WebAuthnSettings {
+  /** The domain the credentials are bound to: changing it loses them all. */
+  rpId: string;
+  /** The name shown by the browser. The relying party ID by default. */
+  rpName?: string;
+  /** The exact origins of the pages that may use the credentials. */
+  origins: string[];
 }
 
 export type SettingsSource = { env: Record<string, string | undefined> } | { auth: unknown };
@@ -129,6 +140,19 @@ function fromVariables(env: Record<string, string | undefined>): AuthSettings {
   if (teamDomain === undefined && audience !== undefined) fail(TEAM_DOMAIN, 'is missing');
   if (teamDomain !== undefined && audience === undefined) fail(AUDIENCE, 'is missing');
 
+  const rpId = get('AUTH_LOCAL_WEBAUTHN_RP_ID');
+  const rpName = get('AUTH_LOCAL_WEBAUTHN_RP_NAME');
+  const origins = list('AUTH_LOCAL_WEBAUTHN_ORIGINS');
+  let webauthn: WebAuthnSettings | undefined;
+  if (rpId !== undefined || rpName !== undefined || origins !== undefined) {
+    const id = rpId ?? fail('AUTH_LOCAL_WEBAUTHN_RP_ID', 'is missing');
+    webauthn = compact({
+      rpId: id,
+      rpName,
+      origins: origins ?? fail('AUTH_LOCAL_WEBAUTHN_ORIGINS', 'is missing'),
+    });
+  }
+
   return {
     oidc: { providers },
     proxy: compact({
@@ -139,7 +163,7 @@ function fromVariables(env: Record<string, string | undefined>): AuthSettings {
       cloudflareAccess:
         teamDomain !== undefined && audience !== undefined ? { teamDomain, audience } : undefined,
     }),
-    local: { enabled: boolean('AUTH_LOCAL_ENABLED') ?? true },
+    local: compact({ enabled: boolean('AUTH_LOCAL_ENABLED') ?? true, webauthn }),
   };
 }
 
@@ -202,7 +226,18 @@ function fromBlock(auth: unknown): AuthSettings {
     };
   }
 
-  const local = block(root.local ?? {}, 'auth.local', ['enabled']);
+  const local = block(root.local ?? {}, 'auth.local', ['enabled', 'webauthn']);
+  let webauthn: WebAuthnSettings | undefined;
+  if (local.webauthn !== undefined) {
+    const keys = block(local.webauthn, 'auth.local.webauthn', ['rp_id', 'rp_name', 'origins']);
+    const rpId = requiredString(keys.rp_id, 'auth.local.webauthn.rp_id');
+    if (keys.origins === undefined) fail('auth.local.webauthn.origins', 'is missing');
+    webauthn = compact({
+      rpId,
+      rpName: optionalString(keys.rp_name, 'auth.local.webauthn.rp_name'),
+      origins: stringList(keys.origins, 'auth.local.webauthn.origins'),
+    });
+  }
   return {
     oidc: { providers },
     proxy: compact({
@@ -212,7 +247,7 @@ function fromBlock(auth: unknown): AuthSettings {
       assumeEmailVerified: optionalBoolean(proxy.assume_email_verified, 'auth.proxy.assume_email_verified') ?? false,
       cloudflareAccess,
     }),
-    local: { enabled: optionalBoolean(local.enabled, 'auth.local.enabled') ?? true },
+    local: compact({ enabled: optionalBoolean(local.enabled, 'auth.local.enabled') ?? true, webauthn }),
   };
 }
 

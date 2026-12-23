@@ -32,6 +32,11 @@ serde = { version = "1.0.200", features = ["derive"] }
 serde_json = "1.0.120"
 subtle = "2.6"
 url = "2.5"
+# Security keys and passkeys. It reads the system clock, so not for Cloudflare Workers.
+webauthn-rs-core = { version = "0.6.3", optional = true }
+
+[features]
+webauthn = ["dep:webauthn-rs-core"]
 
 [dev-dependencies]
 # The shared sign-in scenarios sign tokens with every allowed key type, with the versions

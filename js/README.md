@@ -1,10 +1,10 @@
 # one-auth for Node
 
-The [one-auth standard](https://github.com/TWTCloud/one-auth/blob/main/docs/standard.md) for Node back-ends: choosing an identity provider becomes a configuration choice, never a code change. It follows the standard as the Rust crate does at version 0.3.0, with the same settings and the same checks: both run the same sign-in scenarios, in `parity/scenarios.json`, and reach the same outcomes.
+The [one-auth standard](https://github.com/TWTCloud/one-auth/blob/main/docs/standard.md) for Node back-ends: choosing an identity provider becomes a configuration choice, never a code change. It follows the standard as the Rust crate does at version 0.3.0, with the same settings and the same checks: both run the same scenarios, in `parity/scenarios.json` and `parity/webauthn.json`, and reach the same outcomes.
 
 - **OIDC**: sign in through any OpenID Connect provider (Keycloak, Authentik, Authelia, Google, Microsoft Entra ID, GitLab…), plus GitHub, which uses OAuth2.
 - **Proxy**: trust the identity set by a declared reverse proxy, and verify the signed token of Cloudflare Access.
-- **Local accounts** stay in the application: the package reads the `local.enabled` switch and nothing more.
+- **Local accounts** stay in the application: the package reads the `local.enabled` switch, and verifies [security keys and passkeys](#security-keys-and-passkeys).
 
 It returns a verified identity, `{ issuer, subject, email?, emailVerified }`, and the provider's groups when asked. Accounts, sessions, rights and storage stay in the application. It works with any framework. The protocol itself, from the code exchange to the ID token and userinfo, is left to [`openid-client`](https://github.com/panva/openid-client), set as the Rust crate sets `openidconnect`; [`jose`](https://github.com/panva/jose) verifies Cloudflare Access tokens.
 
@@ -95,6 +95,39 @@ A pending login is a secret, plain JSON in the crate's shape, so either can read
 
 Groups arrive in `login.groups`, unchanged, when the provider's `groups_claim` setting names the claim that carries them.
 
+## Security keys and passkeys
+
+On when `AUTH_LOCAL_WEBAUTHN_RP_ID` and `_ORIGINS` are set. The package verifies; the application stores the records and the pending ceremonies. In the browser, [`@simplewebauthn/browser`](https://simplewebauthn.dev) or `PublicKeyCredential.parseCreationOptionsFromJSON` takes the `options` as they are.
+
+```ts
+import { WebAuthn } from '@twtcloud/one-auth';
+
+const webauthn = WebAuthn.create(settings.local.webauthn!);
+
+// Registration. `handle`: base64url of random bytes, stored with the account.
+const { options, pending } = await webauthn.startRegistration({ handle, name: email, displayName }, records);
+// Keep `pending` server-side for 5 minutes, under a key a `__Host-` cookie carries;
+// delete it as you read it, then:
+const record = await webauthn.finishRegistration(pending, request.body);
+// Store `record` as it is, indexed by `record.id`. Refuse an ID any account already has.
+
+// As a second factor, after the password:
+const second = await webauthn.startAuthentication(records);
+// Without a password: `record.userVerified` must be true.
+const passwordless = await webauthn.startPasswordless();
+const { credentialId } = webauthn.identify(request.body); // find the record by its ID
+
+const updated = await webauthn.finishAuthentication(pending, request.body, record);
+// Store `updated`, then open a session.
+```
+
+The rules, and what stays the application's job, are in [the standard](https://github.com/TWTCloud/one-auth/blob/main/docs/standard.md#security-keys-and-passkeys). `MockAuthenticator`, from `@twtcloud/one-auth/testing`, answers ceremonies in tests:
+
+```ts
+const authenticator = new MockAuthenticator({ origin: 'https://app.example.test' });
+const response = authenticator.create(options); // or authenticator.get(options)
+```
+
 ## Errors
 
 Every error is a `OneAuthError`, whose `code` says what to do. Errors never contain a secret, a token, an authorization code or an email address, and the package logs nothing: log them as they are.
@@ -102,6 +135,8 @@ Every error is a `OneAuthError`, whose `code` says what to do. Errors never cont
 | Codes | What the application does |
 | --- | --- |
 | `settings` | Stop at startup: the message names the setting. |
+| `ceremony_expired` | Offer to start again with the security key. |
+| `invalid_credential` | Refuse the security key or passkey. `error.reason` says why. |
 | `login_expired`, `state_mismatch`, `malformed_callback` | Offer to start the sign-in again. |
 | `denied` | The person or the provider declined; `error.error` holds the OAuth code. |
 | `unknown_provider`, `provider_mismatch`, `invalid_redirect_url` | A wrong link or a bug: 404 or 400. |

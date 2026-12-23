@@ -26,6 +26,8 @@ mod retry;
 pub mod settings;
 #[cfg(test)]
 mod test_support;
+#[cfg(feature = "webauthn")]
+pub mod webauthn;
 
 pub use error::{Error, Step};
 pub use http;
