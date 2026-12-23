@@ -29,10 +29,13 @@ mod tests;
 
 const SECONDS: i64 = 300;
 const RECORD_VERSION: u8 = 1;
+// The most a credential ID may take, in bytes (WebAuthn, registration).
+const MAX_ID_BYTES: usize = 1023;
 
 /// The WebAuthn relying party of an application.
 pub struct WebAuthn {
     core: WebauthnCore,
+    origins: Vec<String>,
 }
 
 /// The account a credential is registered for.
@@ -57,8 +60,9 @@ pub struct Ceremony {
 
 /// A ceremony waiting for its response.
 ///
-/// It is a secret, valid for 5 minutes and used once. Keep it server-side under a random key
-/// carried by a `__Host-` cookie, and delete it when the response comes.
+/// It is a secret, valid for 5 minutes and used once. Keep it server-side, under a random key
+/// carried by a `__Host-` cookie, and delete it in the same step that reads it: sealed in the
+/// cookie itself, it could be replayed.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct PendingCeremony {
     started_at: i64,
@@ -70,9 +74,11 @@ pub struct PendingCeremony {
 enum State {
     Registration {
         user_handle: Vec<u8>,
+        excluded: Vec<Vec<u8>>,
         state: Box<RegistrationState>,
     },
     SecondFactor {
+        user_handle: Vec<u8>,
         credentials: Vec<Vec<u8>>,
         state: Box<AuthenticationState>,
     },
@@ -91,7 +97,8 @@ pub struct CredentialRecord {
 }
 
 impl CredentialRecord {
-    /// The credential ID, unique across accounts: index records by it.
+    /// The credential ID. Index records by it, and refuse to store one that any account already
+    /// has: nothing else makes it unique.
     pub fn id(&self) -> &[u8] {
         &self.credential.cred_id
     }
@@ -155,6 +162,7 @@ impl WebAuthn {
                 Some(false),
                 Some(false),
             ),
+            origins: settings.origins.clone(),
         })
     }
 
@@ -173,6 +181,11 @@ impl WebAuthn {
         if let Some(selection) = challenge.public_key.authenticator_selection.as_mut() {
             selection.resident_key = Some(ResidentKeyRequirement::Preferred);
         }
+        // Checked at the end by this module: the crate would give the wrong reason.
+        let excluded = existing
+            .iter()
+            .map(|record| record.credential.cred_id.clone())
+            .collect();
         challenge.public_key.exclude_credentials = Some(
             existing
                 .iter()
@@ -187,6 +200,7 @@ impl WebAuthn {
             &challenge.public_key,
             State::Registration {
                 user_handle: user.handle.to_vec(),
+                excluded,
                 state: Box::new(state),
             },
         )
@@ -194,7 +208,12 @@ impl WebAuthn {
 
     /// Verifies the new credential, and returns the record to store.
     pub fn finish_registration(&self, pending: PendingCeremony, response: &str) -> Result<CredentialRecord, Error> {
-        let State::Registration { user_handle, state } = pending.state else {
+        let State::Registration {
+            user_handle,
+            excluded,
+            state,
+        } = pending.state
+        else {
             return Err(invalid("the response is for another ceremony"));
         };
         check_age(pending.started_at)?;
@@ -204,6 +223,14 @@ impl WebAuthn {
             .core
             .register_credential(&response, &state, None)
             .map_err(refused)?;
+        self.check_frame(response.response.client_data_json.as_ref())?;
+        // The crate stores the attested ID whatever the response announces.
+        if credential.cred_id != response.raw_id || credential.cred_id.len() > MAX_ID_BYTES {
+            return Err(malformed());
+        }
+        if excluded.contains(&response.raw_id) {
+            return Err(invalid("the credential is already registered"));
+        }
         Ok(CredentialRecord {
             version: RECORD_VERSION,
             user_handle,
@@ -213,9 +240,12 @@ impl WebAuthn {
 
     /// Asks for one of these credentials, as a second factor of a known account.
     pub fn start_authentication(&self, records: &[CredentialRecord]) -> Result<Ceremony, Error> {
-        if records.is_empty() {
-            return Err(invalid("the credential is not one of the account's"));
-        }
+        let user_handle = match records.first() {
+            Some(first) if records.iter().all(|record| record.user_handle == first.user_handle) => {
+                first.user_handle.clone()
+            }
+            _ => return Err(invalid("the credential is not one of the account's")),
+        };
         let credentials: Vec<Credential> = records.iter().map(|record| record.credential.clone()).collect();
         let listed = credentials
             .iter()
@@ -225,6 +255,7 @@ impl WebAuthn {
         ceremony(
             &challenge,
             State::SecondFactor {
+                user_handle,
                 credentials: listed,
                 state: Box::new(state),
             },
@@ -256,7 +287,11 @@ impl WebAuthn {
         mut record: CredentialRecord,
     ) -> Result<CredentialRecord, Error> {
         let (listed, mut state) = match pending.state {
-            State::SecondFactor { credentials, state } => (Some(credentials), state),
+            State::SecondFactor {
+                user_handle,
+                credentials,
+                state,
+            } => (Some((user_handle, credentials)), state),
             State::Passwordless { state } => (None, state),
             State::Registration { .. } => return Err(invalid("the response is for another ceremony")),
         };
@@ -267,8 +302,11 @@ impl WebAuthn {
         let response = assertion(response)?;
         let passwordless = listed.is_none();
         let stranger = || invalid("the credential is not one of the account's");
+        // The record comes from the application's lookup: an ID stored twice must not let another
+        // account's key answer for this one.
         if response.raw_id != record.credential.cred_id
-            || listed.is_some_and(|listed| !listed.contains(&response.raw_id))
+            || listed
+                .is_some_and(|(account, listed)| record.user_handle != account || !listed.contains(&response.raw_id))
         {
             return Err(stranger());
         }
@@ -282,12 +320,6 @@ impl WebAuthn {
             Some(handle) if *handle != record.user_handle => return Err(stranger()),
             _ => {}
         }
-        // The crate only checks `crossOrigin` on registration.
-        let client: Value = serde_json::from_slice(&response.response.client_data_json).map_err(|_| malformed())?;
-        if client["crossOrigin"] == Value::Bool(true) {
-            return Err(invalid("cross-origin use is refused"));
-        }
-
         let mut credential = record.credential.clone();
         if !passwordless {
             // The crate asks for verification at every use of a credential registered with it. As
@@ -296,9 +328,26 @@ impl WebAuthn {
         }
         state.set_allowed_credentials(vec![credential]);
         let result = self.core.authenticate_credential(&response, &state).map_err(refused)?;
+        self.check_frame(response.response.client_data_json.as_ref())?;
         record.credential.counter = result.counter();
         record.credential.backup_state = result.backup_state();
         Ok(record)
+    }
+
+    /// What the crate leaves out or checks loosely: the origin is one of the list, to the letter,
+    /// and no frame of another origin asked.
+    fn check_frame(&self, client_data_json: &[u8]) -> Result<(), Error> {
+        let client: Value = serde_json::from_slice(client_data_json).map_err(|_| malformed())?;
+        if client["crossOrigin"] == Value::Bool(true) || !client["topOrigin"].is_null() {
+            return Err(invalid("cross-origin use is refused"));
+        }
+        let listed = client["origin"]
+            .as_str()
+            .is_some_and(|origin| self.origins.iter().any(|one| one == origin));
+        if !listed {
+            return Err(invalid("the origin is not allowed"));
+        }
+        Ok(())
     }
 
     fn challenge(

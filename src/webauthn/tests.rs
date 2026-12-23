@@ -1,6 +1,6 @@
 //! The ceremonies shared with the Node package (`parity/webauthn.json`).
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::test_authenticator::Authenticator;
 use super::{CredentialRecord, PendingCeremony, User, WebAuthn};
@@ -55,7 +55,13 @@ fn run(scenario: &Value) -> Result<(CredentialRecord, Vec<u8>), Error> {
 
     if kind == "registration" {
         let ceremony = webauthn.start_registration(&USER, &[])?;
-        let response = raw.unwrap_or_else(|| authenticator.create(&ceremony.options, change));
+        let mut response = raw.unwrap_or_else(|| authenticator.create(&ceremony.options, change));
+        if change["claimed_id"] == "other" {
+            let mut claimed: Value = serde_json::from_str(&response).unwrap();
+            claimed["id"] = json!(base64_url(&[9; 32]));
+            claimed["rawId"] = claimed["id"].clone();
+            response = claimed.to_string();
+        }
         let pending = if swapped {
             webauthn.start_passwordless()?.pending
         } else {
@@ -94,6 +100,9 @@ fn run(scenario: &Value) -> Result<(CredentialRecord, Vec<u8>), Error> {
         Some(_) => Vec::new(),
         None => webauthn.identify(&response)?.credential_id,
     };
+    if scenario["stored_user_handle"] == "other" {
+        stored.user_handle = [8; 32].to_vec();
+    }
     let record = webauthn.finish_authentication(aged(pending, scenario), &response, stored)?;
     Ok((record, claimed))
 }
@@ -179,6 +188,38 @@ fn asks_for_a_discoverable_credential_and_prefers_verification() {
     let passwordless = webauthn.start_passwordless().unwrap().options;
     assert_eq!(passwordless["userVerification"], "required");
     assert_eq!(passwordless["allowCredentials"].as_array().map_or(0, Vec::len), 0);
+}
+
+#[test]
+fn refuses_a_second_factor_across_accounts() {
+    let webauthn = webauthn();
+    let mut authenticator = Authenticator::new(ORIGIN, true, "ES256");
+    let mine = register(&webauthn, &mut authenticator).unwrap();
+    let mut theirs = register(&webauthn, &mut authenticator).unwrap();
+    theirs.user_handle = [8; 32].to_vec();
+    assert!(matches!(
+        webauthn.start_authentication(&[mine, theirs]),
+        Err(Error::InvalidCredential {
+            reason: "the credential is not one of the account's"
+        })
+    ));
+}
+
+#[test]
+fn refuses_a_credential_already_registered() {
+    let webauthn = webauthn();
+    let mut authenticator = Authenticator::new(ORIGIN, true, "ES256");
+    let record = register(&webauthn, &mut authenticator).unwrap();
+    let ceremony = webauthn
+        .start_registration(&USER, std::slice::from_ref(&record))
+        .unwrap();
+    let response = authenticator.create(&ceremony.options, &json!({ "credential_id": base64_url(record.id()) }));
+    assert!(matches!(
+        webauthn.finish_registration(ceremony.pending, &response),
+        Err(Error::InvalidCredential {
+            reason: "the credential is already registered"
+        })
+    ));
 }
 
 #[test]

@@ -5,6 +5,7 @@
 import { createHash, generateKeyPairSync, randomBytes, sign, type KeyObject } from 'node:crypto';
 import type {
   AuthenticationResponseJSON,
+  AuthenticatorTransport,
   PublicKeyCredentialCreationOptionsJSON,
   PublicKeyCredentialRequestOptionsJSON,
   RegistrationResponseJSON,
@@ -17,7 +18,12 @@ export interface CeremonyChange {
   rpId?: string;
   challenge?: string;
   type?: string;
-  crossOrigin?: boolean;
+  crossOrigin?: boolean | string;
+  topOrigin?: string;
+  /** The transports a registration announces, instead of `['internal']`. */
+  transports?: unknown;
+  /** The length in bytes of a new credential ID, instead of 32. */
+  idLength?: number;
   userPresent?: boolean;
   userVerified?: boolean;
   /** The signature counter to send, instead of the next one. */
@@ -25,7 +31,7 @@ export interface CeremonyChange {
   badSignature?: boolean;
   /** `null` sends none. */
   userHandle?: string | null;
-  /** Answer with this credential, instead of one the options allow. */
+  /** Answer with this credential, instead of one the options allow, or create it under this ID. */
   credentialId?: string;
 }
 
@@ -56,7 +62,10 @@ export class MockAuthenticator {
   }
 
   create(options: PublicKeyCredentialCreationOptionsJSON, change: CeremonyChange = {}): RegistrationResponseJSON {
-    const id = randomBytes(32);
+    const id =
+      change.credentialId === undefined
+        ? randomBytes(change.idLength ?? 32)
+        : Buffer.from(change.credentialId, 'base64url');
     const { privateKey, publicKey } = keyPair(this.#options.algorithm ?? 'ES256');
     const rpId = change.rpId ?? options.rp.id ?? '';
     const counter = change.counter ?? 0;
@@ -84,7 +93,7 @@ export class MockAuthenticator {
       response: {
         clientDataJSON: this.#clientData('webauthn.create', options.challenge, change).toString('base64url'),
         attestationObject: Buffer.from(attestationObject).toString('base64url'),
-        transports: ['internal'],
+        transports: (change.transports ?? ['internal']) as AuthenticatorTransport[],
       },
     };
   }
@@ -126,6 +135,7 @@ export class MockAuthenticator {
         challenge: change.challenge ?? challenge,
         origin: change.origin ?? this.#options.origin,
         crossOrigin: change.crossOrigin ?? false,
+        topOrigin: change.topOrigin,
       }),
     );
   }

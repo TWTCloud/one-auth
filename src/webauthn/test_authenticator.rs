@@ -43,8 +43,14 @@ impl Authenticator {
     }
 
     pub(super) fn create(&mut self, options: &Value, change: &Value) -> String {
-        let mut id = [0; 32];
-        rand::thread_rng().fill(&mut id[..]);
+        let id = match change["credential_id"].as_str() {
+            Some(id) => BASE64_URL_SAFE_NO_PAD.decode(id).unwrap(),
+            None => {
+                let mut id = vec![0; change["id_length"].as_u64().unwrap_or(32) as usize];
+                rand::thread_rng().fill(&mut id[..]);
+                id
+            }
+        };
         let key = Key::generate(&self.algorithm);
         let rp_id = change["rp_id"].as_str().or(options["rp"]["id"].as_str()).unwrap();
         let counter = change["counter"].as_u64().unwrap_or(0) as u32;
@@ -52,7 +58,7 @@ impl Authenticator {
         let mut data = self.authenticator_data(rp_id, counter, change, 0x40);
         data.extend([0; 16]);
         data.extend((id.len() as u16).to_be_bytes());
-        data.extend(id);
+        data.extend(&id);
         data.extend(key.public());
 
         let mut attestation = Vec::new();
@@ -64,7 +70,7 @@ impl Authenticator {
         text("authData", &mut attestation);
         bytes(&data, &mut attestation);
 
-        let id = BASE64_URL_SAFE_NO_PAD.encode(id);
+        let id = BASE64_URL_SAFE_NO_PAD.encode(&id);
         self.held.push(Held {
             id: id.clone(),
             key,
@@ -77,7 +83,7 @@ impl Authenticator {
             "response": {
                 "clientDataJSON": BASE64_URL_SAFE_NO_PAD.encode(client),
                 "attestationObject": BASE64_URL_SAFE_NO_PAD.encode(attestation),
-                "transports": ["internal"],
+                "transports": change.get("transports").cloned().unwrap_or_else(|| json!(["internal"])),
             },
         })
         .to_string()
@@ -135,14 +141,16 @@ impl Authenticator {
             Some(_) => BASE64_URL_SAFE_NO_PAD.encode([1; 32]),
             None => options["challenge"].as_str().unwrap().to_owned(),
         };
-        json!({
+        let mut data = json!({
             "type": change["type"].as_str().unwrap_or(kind),
             "challenge": challenge,
             "origin": change["origin"].as_str().unwrap_or(&self.origin),
-            "crossOrigin": change["cross_origin"].as_bool().unwrap_or(false),
-        })
-        .to_string()
-        .into_bytes()
+            "crossOrigin": change.get("cross_origin").cloned().unwrap_or(Value::Bool(false)),
+        });
+        if let Some(top_origin) = change.get("top_origin") {
+            data["topOrigin"] = top_origin.clone();
+        }
+        data.to_string().into_bytes()
     }
 
     /// The first 37 bytes of every authenticator data: rpIdHash, flags, signature counter.

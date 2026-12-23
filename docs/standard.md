@@ -212,8 +212,8 @@ A credential is used in one of two ways: as a **second factor**, after the accou
 
 ### Ceremonies
 
-- The challenge is 32 random bytes, used once. The pending ceremony is a secret, valid for 5 minutes, kept like a pending login and found through a `__Host-` cookie.
-- The response's type, challenge and origin must match; the origin is in the exact allow-list; a response from a cross-origin frame is refused; the RP ID hash is checked.
+- The challenge is 32 random bytes, used once. The pending ceremony is a secret, valid for 5 minutes. It is kept server-side, under a random key that a `__Host-` cookie carries, with the account or session it was started for, and deleted in the same step that reads it. Sealed in the cookie itself it could be replayed: unlike an OIDC code, nothing outside the application refuses a second use.
+- The response's type, challenge and origin must match; the origin is one of the allow-list, to the letter; a response from a frame of another origin is refused; the RP ID hash is checked.
 - The person must be present. They must also be verified, by PIN or biometry, to sign in without a password. As a second factor, verification is asked for and not required: the password already stands for what they know.
 
 ### Registration
@@ -221,18 +221,19 @@ A credential is used in one of two ways: as a **second factor**, after the accou
 - A discoverable credential is preferred, not required, so that older keys stay usable as a second factor.
 - ES256 and RS256. Attestation `none`: the make of the authenticator is not checked.
 - The user handle is random, the same for the account's credentials, and never an email address or a readable identifier.
+- The credential ID stored is the one the key attested, of 1023 bytes at most; a response that announces another is refused, and so is a credential the account already has.
 - Whether the person was verified is recorded. **Only such a credential may sign in without a password**: whoever steals a key without a PIN could otherwise set one and get in with the key alone.
 
 ### Sign-in
 
-- As a second factor, the credential is one of those listed for the account.
+- As a second factor, the credential is one of those listed for the account, and its stored record is that account's.
 - Without a password, the response carries the user handle of the credential it names.
 - A signature counter that does not increase, once either side is above zero, is refused: the key may have been copied. Many passkeys never count and always send zero.
 
 ### What the application adds
 
 - Registering or removing a credential asks for a fresh authentication.
-- A credential ID belongs to one account. Removing it ends what it could open.
+- A credential ID belongs to one account: a new one that any account already has is refused, by a unique index for one, and a stored record is never overwritten by a registration. Removing it ends what it could open.
 - A recovery path that does not depend on the lost key, and the decision of which credentials a password reset removes.
 
 ### Libraries

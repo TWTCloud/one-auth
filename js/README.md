@@ -106,9 +106,10 @@ const webauthn = WebAuthn.create(settings.local.webauthn!);
 
 // Registration. `handle`: base64url of random bytes, stored with the account.
 const { options, pending } = await webauthn.startRegistration({ handle, name: email, displayName }, records);
-// Keep `pending` 5 minutes under a `__Host-` cookie, use it once, then:
+// Keep `pending` server-side for 5 minutes, under a key a `__Host-` cookie carries;
+// delete it as you read it, then:
 const record = await webauthn.finishRegistration(pending, request.body);
-// Store `record` as it is, indexed by `record.id`.
+// Store `record` as it is, indexed by `record.id`. Refuse an ID any account already has.
 
 // As a second factor, after the password:
 const second = await webauthn.startAuthentication(records);

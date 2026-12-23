@@ -51,15 +51,18 @@ export interface CredentialRecord {
 }
 
 /**
- * A ceremony waiting for its response. It is a secret: keep it where only this browser's
- * `__Host-` cookie finds it, for 5 minutes, and use it once.
+ * A ceremony waiting for its response. It is a secret: keep it server-side, under a key only this
+ * browser's `__Host-` cookie carries, and delete it in the same step that reads it. Sealed in the
+ * cookie itself, it could be replayed.
  */
 export interface PendingCeremony {
   ceremony: 'registration' | 'second_factor' | 'passwordless';
   challenge: string;
   /** Seconds since the epoch. */
   started_at: number;
+  /** The account's, except in a passwordless ceremony, which does not know it yet. */
   user_handle?: string;
+  /** Registration refuses these; a second factor accepts only these. */
   credentials?: string[];
 }
 
@@ -72,6 +75,8 @@ export interface Ceremony<Options> {
 // ES256 and RS256.
 const ALGORITHMS = [-7, -257];
 const SECONDS = 300;
+// The most a credential ID may take, in bytes (WebAuthn, registration).
+const MAX_ID_BYTES = 1023;
 
 export class WebAuthn {
   readonly #settings: Required<WebAuthnSettings>;
@@ -113,7 +118,8 @@ export class WebAuthn {
       supportedAlgorithmIDs: ALGORITHMS,
       excludeCredentials: existing.map(descriptor),
     });
-    return { options, pending: this.#pending('registration', options.challenge, { user_handle: user.handle }) };
+    const bound = { user_handle: user.handle, credentials: existing.map((record) => record.id) };
+    return { options, pending: this.#pending('registration', options.challenge, bound) };
   }
 
   /** Verifies the new credential, and returns the record to store. */
@@ -147,6 +153,17 @@ export class WebAuthn {
       refuse('the response is malformed');
     }
     const info = verification.registrationInfo;
+    // The library takes the ID the response announces; only the one the key attested is stored.
+    if (info.credential.id !== id || bytes(id).length > MAX_ID_BYTES) {
+      refuse('the response is malformed');
+    }
+    if (pending.credentials?.includes(id)) {
+      refuse('the credential is already registered');
+    }
+    const transports: unknown = info.credential.transports ?? [];
+    if (!Array.isArray(transports) || !transports.every((transport) => typeof transport === 'string')) {
+      refuse('the response is malformed');
+    }
     return {
       version: 1,
       id,
@@ -154,7 +171,7 @@ export class WebAuthn {
       signCount: info.credential.counter,
       userHandle: pending.user_handle,
       userVerified: info.userVerified,
-      transports: info.credential.transports ?? [],
+      transports: transports as string[],
     };
   }
 
@@ -162,7 +179,8 @@ export class WebAuthn {
   async startAuthentication(
     records: readonly CredentialRecord[],
   ): Promise<Ceremony<PublicKeyCredentialRequestOptionsJSON>> {
-    if (records.length === 0) {
+    const userHandle = records[0]?.userHandle;
+    if (userHandle === undefined || records.some((record) => record.userHandle !== userHandle)) {
       refuse("the credential is not one of the account's");
     }
     const options = await generateAuthenticationOptions({
@@ -171,8 +189,8 @@ export class WebAuthn {
       userVerification: 'preferred',
       timeout: SECONDS * 1000,
     });
-    const credentials = records.map((record) => record.id);
-    return { options, pending: this.#pending('second_factor', options.challenge, { credentials }) };
+    const bound = { user_handle: userHandle, credentials: records.map((record) => record.id) };
+    return { options, pending: this.#pending('second_factor', options.challenge, bound) };
   }
 
   /** Asks for any discoverable credential, to sign in without a password. */
@@ -212,7 +230,10 @@ export class WebAuthn {
     }
     const passwordless = pending.ceremony === 'passwordless';
     const { id, data } = credential(response, ['clientDataJSON', 'authenticatorData', 'signature']);
-    if (id !== record.id || (!passwordless && !pending.credentials?.includes(id))) {
+    // The record comes from the application's lookup: an ID stored twice must not let another
+    // account's key answer for this one.
+    const listed = pending.credentials?.includes(id) === true && record.userHandle === pending.user_handle;
+    if (id !== record.id || (!passwordless && !listed)) {
       refuse("the credential is not one of the account's");
     }
     // Whoever steals a key without a PIN could set one: only a credential whose owner was
@@ -226,9 +247,6 @@ export class WebAuthn {
     this.#checkClientData(data.clientDataJSON!, 'webauthn.get', pending);
     const parsed = decoding(() => parseAuthenticatorData(bytes(data.authenticatorData!)));
     this.#checkAuthenticatorData(parsed, passwordless);
-    if ((parsed.counter > 0 || record.signCount > 0) && parsed.counter <= record.signCount) {
-      refuse('the signature counter did not increase');
-    }
 
     const verification = await verifyAuthenticationResponse({
       response: response as AuthenticationResponseJSON,
@@ -236,12 +254,17 @@ export class WebAuthn {
       expectedOrigin: this.#settings.origins,
       expectedRPID: this.#settings.rpId,
       requireUserVerification: passwordless,
-      credential: { id: record.id, publicKey: bytes(record.publicKey), counter: record.signCount },
+      // The counter is judged below: an unsigned response must not look like a cloned key.
+      credential: { id: record.id, publicKey: bytes(record.publicKey), counter: 0 },
     }).catch(() => refuse('the signature is invalid'));
     if (!verification.verified) {
       refuse('the signature is invalid');
     }
-    return { ...record, signCount: verification.authenticationInfo.newCounter };
+    const counter = verification.authenticationInfo.newCounter;
+    if ((counter > 0 || record.signCount > 0) && counter <= record.signCount) {
+      refuse('the signature counter did not increase');
+    }
+    return { ...record, signCount: counter };
   }
 
   #pending(
@@ -255,12 +278,11 @@ export class WebAuthn {
   // The same checks as the libraries', made first so that the crate and the package give the same
   // reason for the same response.
   #checkClientData(encoded: string, type: string, pending: PendingCeremony): void {
-    const data = decoding(
-      () => JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8')) as Record<string, unknown>,
-    );
+    const data = decoding(() => object(JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8'))));
     if (data.type !== type) refuse('the response is for another ceremony');
     if (data.challenge !== pending.challenge) refuse('the challenge does not match');
-    if (data.crossOrigin === true) refuse('cross-origin use is refused');
+    if (data.crossOrigin !== undefined && typeof data.crossOrigin !== 'boolean') refuse('the response is malformed');
+    if (data.crossOrigin === true || data.topOrigin !== undefined) refuse('cross-origin use is refused');
     if (!this.#settings.origins.includes(data.origin as string)) refuse('the origin is not allowed');
   }
 

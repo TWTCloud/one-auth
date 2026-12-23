@@ -8,7 +8,8 @@
     "ceremony": "registration, second_factor or passwordless",
     "key": "the key: user_verification (true by default), algorithm (ES256 by default, RS256, ES384)",
     "stored_counter": "the signature counter of the stored credential, before a sign-in",
-    "response": "what the browser or the key does differently: origin, rp_id, challenge 'other', type, cross_origin, user_present, user_verified, counter, bad_signature, user_handle 'other' or null, unlisted (the key answers with a credential the ceremony did not list), raw (the whole response)",
+    "stored_user_handle": "other: the stored credential belongs to another account",
+    "response": "what the browser or the key does differently: origin, rp_id, challenge 'other', type, cross_origin, top_origin, transports, id_length (bytes of the new credential ID), claimed_id 'other' (the response names another credential than its key), user_present, user_verified, counter, bad_signature, user_handle 'other' or null, unlisted (the key answers with a credential the ceremony did not list), raw (the whole response)",
     "pending": "age, in seconds, of the pending ceremony; swapped: finished with the pending state of another kind of ceremony",
     "expect": "{ok: true, user_verified?, sign_count?} or {error, reason?}"
   },
@@ -27,6 +28,13 @@
     { "name": "a registration that is not a credential", "ceremony": "registration", "response": { "raw": "{}" }, "expect": { "error": "invalid_credential", "reason": "the response is malformed" } },
     { "name": "a registration finished too late", "ceremony": "registration", "pending": { "age": 301 }, "expect": { "error": "ceremony_expired" } },
     { "name": "a registration finished with a sign-in's pending state", "ceremony": "registration", "pending": { "swapped": true }, "expect": { "error": "invalid_credential", "reason": "the response is for another ceremony" } },
+    { "name": "a registration claiming another credential than its key attests", "ceremony": "registration", "response": { "claimed_id": "other" }, "expect": { "error": "invalid_credential", "reason": "the response is malformed" } },
+    { "name": "a registration of a credential ID longer than 1023 bytes", "ceremony": "registration", "response": { "id_length": 1024 }, "expect": { "error": "invalid_credential", "reason": "the response is malformed" } },
+    { "name": "a registration whose client data is not an object", "ceremony": "registration", "response": { "raw": "{\"id\":\"AAAA\",\"rawId\":\"AAAA\",\"type\":\"public-key\",\"response\":{\"clientDataJSON\":\"bnVsbA\",\"attestationObject\":\"AAAA\"}}" }, "expect": { "error": "invalid_credential", "reason": "the response is malformed" } },
+    { "name": "a registration whose cross-origin flag is not a boolean", "ceremony": "registration", "response": { "cross_origin": "true" }, "expect": { "error": "invalid_credential", "reason": "the response is malformed" } },
+    { "name": "a registration in a frame of another origin", "ceremony": "registration", "response": { "top_origin": "https://evil.example" }, "expect": { "error": "invalid_credential", "reason": "cross-origin use is refused" } },
+    { "name": "a registration with transports that are not a list", "ceremony": "registration", "response": { "transports": { "usb": true } }, "expect": { "error": "invalid_credential", "reason": "the response is malformed" } },
+    { "name": "a registration from the origin written another way", "ceremony": "registration", "response": { "origin": "https://APP.example.test:443" }, "expect": { "error": "invalid_credential", "reason": "the origin is not allowed" } },
 
     { "name": "a second factor", "ceremony": "second_factor", "expect": { "ok": true, "sign_count": 1 } },
     { "name": "a second factor by a key that never counts", "ceremony": "second_factor", "response": { "counter": 0 }, "expect": { "ok": true, "sign_count": 0 } },
@@ -46,6 +54,9 @@
     { "name": "a second factor that is not a credential", "ceremony": "second_factor", "response": { "raw": "{}" }, "expect": { "error": "invalid_credential", "reason": "the response is malformed" } },
     { "name": "a second factor finished too late", "ceremony": "second_factor", "pending": { "age": 301 }, "expect": { "error": "ceremony_expired" } },
     { "name": "a second factor finished with a registration's pending state", "ceremony": "second_factor", "pending": { "swapped": true }, "expect": { "error": "invalid_credential", "reason": "the response is for another ceremony" } },
+    { "name": "a second factor in a frame of another origin", "ceremony": "second_factor", "response": { "top_origin": "https://evil.example" }, "expect": { "error": "invalid_credential", "reason": "cross-origin use is refused" } },
+    { "name": "a second factor with another account's stored credential", "ceremony": "second_factor", "stored_user_handle": "other", "response": { "user_handle": null }, "expect": { "error": "invalid_credential", "reason": "the credential is not one of the account's" } },
+    { "name": "a second factor with a wrong signature and an old counter", "ceremony": "second_factor", "stored_counter": 5, "response": { "counter": 3, "bad_signature": true }, "expect": { "error": "invalid_credential", "reason": "the signature is invalid" } },
 
     { "name": "a passwordless sign-in", "ceremony": "passwordless", "expect": { "ok": true, "sign_count": 1 } },
     { "name": "a passwordless sign-in without user verification", "ceremony": "passwordless", "response": { "user_verified": false }, "expect": { "error": "invalid_credential", "reason": "the person was not verified" } },
@@ -53,6 +64,7 @@
     { "name": "a passwordless sign-in naming no account", "ceremony": "passwordless", "response": { "user_handle": null }, "expect": { "error": "invalid_credential", "reason": "the credential is not one of the account's" } },
     { "name": "a passwordless sign-in naming another account", "ceremony": "passwordless", "response": { "user_handle": "other" }, "expect": { "error": "invalid_credential", "reason": "the credential is not one of the account's" } },
     { "name": "a passwordless sign-in with a wrong signature", "ceremony": "passwordless", "response": { "bad_signature": true }, "expect": { "error": "invalid_credential", "reason": "the signature is invalid" } },
-    { "name": "a passwordless sign-in from another site", "ceremony": "passwordless", "response": { "origin": "https://evil.example" }, "expect": { "error": "invalid_credential", "reason": "the origin is not allowed" } }
+    { "name": "a passwordless sign-in from another site", "ceremony": "passwordless", "response": { "origin": "https://evil.example" }, "expect": { "error": "invalid_credential", "reason": "the origin is not allowed" } },
+    { "name": "a passwordless sign-in from the origin with a trailing slash", "ceremony": "passwordless", "response": { "origin": "https://app.example.test/" }, "expect": { "error": "invalid_credential", "reason": "the origin is not allowed" } }
   ]
 }

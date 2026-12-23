@@ -18,12 +18,17 @@ interface Scenario {
   ceremony: 'registration' | 'second_factor' | 'passwordless';
   key?: { user_verification?: boolean; algorithm?: 'ES256' | 'RS256' | 'ES384' };
   stored_counter?: number;
+  stored_user_handle?: 'other';
   response?: {
     origin?: string;
     rp_id?: string;
     challenge?: 'other';
     type?: string;
-    cross_origin?: boolean;
+    cross_origin?: boolean | string;
+    top_origin?: string;
+    transports?: unknown;
+    id_length?: number;
+    claimed_id?: 'other';
     user_present?: boolean;
     user_verified?: boolean;
     counter?: number;
@@ -50,6 +55,9 @@ function change(scenario: Scenario): CeremonyChange {
   if (response.challenge !== undefined) changes.challenge = Buffer.alloc(32, 1).toString('base64url');
   if (response.type !== undefined) changes.type = response.type;
   if (response.cross_origin !== undefined) changes.crossOrigin = response.cross_origin;
+  if (response.top_origin !== undefined) changes.topOrigin = response.top_origin;
+  if (response.transports !== undefined) changes.transports = response.transports;
+  if (response.id_length !== undefined) changes.idLength = response.id_length;
   if (response.user_present !== undefined) changes.userPresent = response.user_present;
   if (response.user_verified !== undefined) changes.userVerified = response.user_verified;
   if (response.counter !== undefined) changes.counter = response.counter;
@@ -57,6 +65,8 @@ function change(scenario: Scenario): CeremonyChange {
   if (response.user_handle !== undefined) changes.userHandle = response.user_handle === null ? null : OTHER_HANDLE;
   return changes;
 }
+
+const refusal = (reason: string) => (error: unknown) => error instanceof OneAuthError && error.reason === reason;
 
 async function register(webauthn: WebAuthn, authenticator: MockAuthenticator): Promise<CredentialRecord> {
   const { options, pending } = await webauthn.startRegistration(USER);
@@ -79,6 +89,10 @@ async function run(scenario: Scenario): Promise<{ record: CredentialRecord; resp
   if (scenario.ceremony === 'registration') {
     const { options, pending } = await webauthn.startRegistration(USER);
     const response = raw === undefined ? authenticator.create(options, change(scenario)) : (JSON.parse(raw) as unknown);
+    if (scenario.response?.claimed_id) {
+      const claimed = Buffer.alloc(32, 9).toString('base64url');
+      Object.assign(response as object, { id: claimed, rawId: claimed });
+    }
     const state = scenario.pending?.swapped ? (await webauthn.startPasswordless()).pending : pending;
     const record = await webauthn.finishRegistration(age(state, scenario), response);
     return { record, responseId: record.id };
@@ -99,6 +113,7 @@ async function run(scenario: Scenario): Promise<{ record: CredentialRecord; resp
   const response = raw === undefined ? authenticator.get(options, changes) : (JSON.parse(raw) as unknown);
   const state = scenario.pending?.swapped ? (await webauthn.startRegistration(USER)).pending : pending;
   const responseId = raw === undefined ? webauthn.identify(response).credentialId : '';
+  if (scenario.stored_user_handle) stored.userHandle = OTHER_HANDLE;
   const record = await webauthn.finishAuthentication(age(state, scenario), response, stored);
   return { record, responseId };
 }
@@ -160,6 +175,25 @@ test('asks_for_a_discoverable_credential_and_prefers_verification', async () => 
   const passwordless = (await webauthn.startPasswordless()).options;
   assert.equal(passwordless.userVerification, 'required');
   assert.deepEqual(passwordless.allowCredentials ?? [], []);
+});
+
+test('refuses_a_second_factor_across_accounts', async () => {
+  const webauthn = WebAuthn.create(SETTINGS);
+  const authenticator = new MockAuthenticator({ origin: ORIGIN });
+  const mine = await register(webauthn, authenticator);
+  const theirs = { ...(await register(webauthn, authenticator)), userHandle: OTHER_HANDLE };
+  await assert.rejects(webauthn.startAuthentication([mine, theirs]), refusal("the credential is not one of the account's"));
+});
+
+test('refuses_a_credential_already_registered', async () => {
+  const webauthn = WebAuthn.create(SETTINGS);
+  const authenticator = new MockAuthenticator({ origin: ORIGIN });
+  const record = await register(webauthn, authenticator);
+  const { options, pending } = await webauthn.startRegistration(USER, [record]);
+  await assert.rejects(
+    webauthn.finishRegistration(pending, authenticator.create(options, { credentialId: record.id })),
+    refusal('the credential is already registered'),
+  );
 });
 
 test('each_ceremony_has_its_own_challenge', async () => {
