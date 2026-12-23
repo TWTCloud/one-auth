@@ -20,7 +20,9 @@ export type ErrorCode =
   | 'reauthentication_not_proven'
   | 'wrong_account'
   | 'malformed_header'
-  | 'invalid_access_token';
+  | 'invalid_access_token'
+  | 'ceremony_expired'
+  | 'invalid_credential';
 
 /** The exchange with a provider that failed. */
 export type Step = 'discovery' | 'keys' | 'token' | 'userinfo' | 'github_user' | 'github_emails';
@@ -30,7 +32,7 @@ export interface ErrorDetails {
   status?: number;
   /** The OAuth error code of `denied` and `token_refused`. */
   error?: string;
-  /** Why a token was refused, or what went wrong on the way to the provider. */
+  /** Why a token or a credential was refused, or what went wrong on the way to the provider. */
   reason?: string;
   problem?: string;
   setting?: string;
@@ -120,5 +122,9 @@ function describe(code: ErrorCode, details: ErrorDetails): string {
       return 'the proxy sent a duplicated or malformed identity header';
     case 'invalid_access_token':
       return `the Cloudflare Access token is invalid: ${details.reason}`;
+    case 'ceremony_expired':
+      return 'the security key or passkey was asked for more than 5 minutes ago';
+    case 'invalid_credential':
+      return `the security key or passkey was refused: ${details.reason}`;
   }
 }

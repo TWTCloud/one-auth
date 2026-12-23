@@ -11,3 +11,4 @@ export {
   type SigningKey,
 } from './keys.ts';
 export { MockProvider, type MockPerson } from './provider.ts';
+export { MockAuthenticator, type CeremonyChange, type MockAuthenticatorOptions } from './authenticator.ts';

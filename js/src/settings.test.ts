@@ -37,10 +37,20 @@ const FILE_BLOCK = {
       audience: 'aud-tag',
     },
   },
-  local: { enabled: false },
+  local: {
+    enabled: false,
+    webauthn: {
+      rp_id: 'example.test',
+      rp_name: 'Example',
+      origins: ['https://app.example.test', 'https://admin.example.test'],
+    },
+  },
 };
 
 const VARIABLES = {
+  AUTH_LOCAL_WEBAUTHN_RP_ID: 'example.test',
+  AUTH_LOCAL_WEBAUTHN_RP_NAME: 'Example',
+  AUTH_LOCAL_WEBAUTHN_ORIGINS: 'https://app.example.test, https://admin.example.test',
   AUTH_OIDC_PROVIDERS: 'keycloak, my-git',
   AUTH_OIDC_KEYCLOAK_ISSUER: 'https://sso.example.test/realms/main',
   AUTH_OIDC_KEYCLOAK_CLIENT_ID: 'app',
@@ -171,6 +181,20 @@ test('refuses_an_invalid_network', () => {
   const { setting } = settingsError(() => readSettings({ env: { AUTH_PROXY_TRUSTED_NETWORKS: '192.0.2.7/33' } }));
   assert.equal(setting, 'AUTH_PROXY_TRUSTED_NETWORKS');
   settingsError(() => readSettings({ auth: { proxy: { trusted_networks: ['proxy.local'] } } }));
+});
+
+test('webauthn_needs_rp_id_and_origins', () => {
+  const missing = (env: Record<string, string>, setting: string) =>
+    assert.throws(
+      () => readSettings({ env }),
+      (error: unknown) => error instanceof OneAuthError && error.setting === setting && error.problem === 'is missing',
+    );
+  missing({ AUTH_LOCAL_WEBAUTHN_ORIGINS: 'https://app.example.test' }, 'AUTH_LOCAL_WEBAUTHN_RP_ID');
+  missing({ AUTH_LOCAL_WEBAUTHN_RP_ID: 'example.test' }, 'AUTH_LOCAL_WEBAUTHN_ORIGINS');
+  const settings = readSettings({
+    env: { AUTH_LOCAL_WEBAUTHN_RP_ID: 'example.test', AUTH_LOCAL_WEBAUTHN_ORIGINS: 'https://example.test' },
+  });
+  assert.equal(settings.local.webauthn?.rpName, undefined);
 });
 
 test('cloudflare_access_needs_both_values', () => {

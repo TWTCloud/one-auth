@@ -16,4 +16,7 @@ export type {
   ProviderSettings,
   ProxySettings,
   SettingsSource,
+  WebAuthnSettings,
 } from './settings.ts';
+export { WebAuthn } from './webauthn/index.ts';
+export type { Ceremony, CredentialRecord, PendingCeremony, WebAuthnUser } from './webauthn/index.ts';
