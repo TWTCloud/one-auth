@@ -8,7 +8,7 @@ An application authenticates people in one or more of three modes:
 
 1. **OIDC**: sign-in through one or more providers, by redirection. OpenID Connect, plus GitHub, which only offers OAuth2.
 2. **Proxy**: trust the identity set by a declared reverse proxy, or verify the signed token of Cloudflare Access.
-3. **Local accounts**: password and TOTP, managed by the application.
+3. **Local accounts**: password and TOTP, managed by the application, with security keys and passkeys.
 
 A sign-in produces an **identity**: issuer, subject, email, and whether the email is verified. An OIDC sign-in can also pass on the person's **groups**, as the provider sends them, when the application asks for them. The application links the identity to its own account, grants rights from the groups, opens its own session and keeps its own records. The standard covers none of that.
 
@@ -84,6 +84,9 @@ AUTH_LOCAL_ENABLED=true
 | `auth.proxy.cloudflare_access.team_domain` | `AUTH_PROXY_CLOUDFLARE_ACCESS_TEAM_DOMAIN` | `https://<team>.cloudflareaccess.com` |
 | `auth.proxy.cloudflare_access.audience` | `AUTH_PROXY_CLOUDFLARE_ACCESS_AUDIENCE` | The application's AUD tag |
 | `auth.local.enabled` | `AUTH_LOCAL_ENABLED` | Defaults to `true` |
+| `auth.local.webauthn.rp_id` | `AUTH_LOCAL_WEBAUTHN_RP_ID` | Domain the security keys and passkeys are bound to; turns them on |
+| `auth.local.webauthn.rp_name` | `AUTH_LOCAL_WEBAUTHN_RP_NAME` | Name shown by the browser; defaults to the domain |
+| `auth.local.webauthn.origins` | `AUTH_LOCAL_WEBAUTHN_ORIGINS` (comma-separated) | Exact origins of the pages that may use them |
 
 Rules:
 
@@ -95,6 +98,7 @@ Rules:
 - `groups_claim` is the name of a top-level claim, taken as written: a dot does not reach into an object, so a namespaced name such as `https://example.com/groups` works. It is refused on a GitHub provider, which has no groups.
 - Unknown keys in a settings file are refused.
 - A mode is on as soon as it is configured: OIDC with at least one provider, proxy with `trusted_networks` or `cloudflare_access`. Local accounts are on unless `auth.local.enabled` is `false`. There is no `AUTH_MODE`.
+- Security keys and passkeys are on when `rp_id` is set, which then requires `origins`. `rp_id` is a domain name, not an IP address; each origin is HTTPS, or HTTP on `localhost`, without a path. Changing `rp_id` loses every registered credential.
 - The callback URL is not a setting: the application builds it from its public origin and its route.
 - Trusting a proxy for the identity is separate from trusting it for the client's address: an application's list of proxies allowed to set `X-Forwarded-For` is never reused here.
 
@@ -199,6 +203,41 @@ GitHub only offers OAuth2: `{issuer}/login/oauth/authorize` and `{issuer}/login/
 ## Local accounts
 
 `auth.local.enabled`, `true` by default, keeps password sign-in, at least for a break-glass account while the provider is down. Password hashing, TOTP and recovery codes will be specified with the library's `local` module.
+
+## Security keys and passkeys
+
+WebAuthn registration and sign-in for local accounts. The application stores the credentials and the pending ceremonies, and owns accounts, sessions, screens and notices.
+
+A credential is used in one of two ways: as a **second factor**, after the account is known, or **without a password**, when it is discoverable and names its account itself.
+
+### Ceremonies
+
+- The challenge is 32 random bytes, used once. The pending ceremony is a secret, valid for 5 minutes, kept like a pending login and found through a `__Host-` cookie.
+- The response's type, challenge and origin must match; the origin is in the exact allow-list; a response from a cross-origin frame is refused; the RP ID hash is checked.
+- The person must be present. They must also be verified, by PIN or biometry, to sign in without a password. As a second factor, verification is asked for and not required: the password already stands for what they know.
+
+### Registration
+
+- A discoverable credential is preferred, not required, so that older keys stay usable as a second factor.
+- ES256 and RS256. Attestation `none`: the make of the authenticator is not checked.
+- The user handle is random, the same for the account's credentials, and never an email address or a readable identifier.
+- Whether the person was verified is recorded. **Only such a credential may sign in without a password**: whoever steals a key without a PIN could otherwise set one and get in with the key alone.
+
+### Sign-in
+
+- As a second factor, the credential is one of those listed for the account.
+- Without a password, the response carries the user handle of the credential it names.
+- A signature counter that does not increase, once either side is above zero, is refused: the key may have been copied. Many passkeys never count and always send zero.
+
+### What the application adds
+
+- Registering or removing a credential asks for a fresh authentication.
+- A credential ID belongs to one account. Removing it ends what it could open.
+- A recovery path that does not depend on the lost key, and the decision of which credentials a password reset removes.
+
+### Libraries
+
+The Rust crate has it behind the `webauthn` feature, on [`webauthn-rs-core`](https://crates.io/crates/webauthn-rs-core) (MPL-2.0). It reads the system clock, so it does not run on Cloudflare Workers. The npm package uses [`@simplewebauthn/server`](https://simplewebauthn.dev). Both run the same ceremonies, in `parity/webauthn.json`. The stored records differ: one implementation does not read the other's.
 
 ## Rules for every implementation
 

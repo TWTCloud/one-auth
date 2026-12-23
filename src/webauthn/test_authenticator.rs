@@ -29,7 +29,7 @@ struct Held {
 enum Key {
     Es256(p256::ecdsa::SigningKey),
     Es384(p384::ecdsa::SigningKey),
-    Rs256(CoreRsaPrivateSigningKey),
+    Rs256(Box<CoreRsaPrivateSigningKey>),
 }
 
 impl Authenticator {
@@ -98,7 +98,9 @@ impl Authenticator {
             })
             .expect("no credential these options allow");
         let held = &mut self.held[position];
-        held.counter = change["counter"].as_u64().map_or(held.counter + 1, |counter| counter as u32);
+        held.counter = change["counter"]
+            .as_u64()
+            .map_or(held.counter + 1, |counter| counter as u32);
         let (id, counter, handle) = (held.id.clone(), held.counter, held.user_handle.clone());
 
         let rp_id = change["rp_id"].as_str().or(options["rpId"].as_str()).unwrap();
@@ -157,7 +159,7 @@ impl Authenticator {
 impl Key {
     fn generate(algorithm: &str) -> Self {
         match algorithm {
-            "RS256" => Self::Rs256(generate_key("webauthn")),
+            "RS256" => Self::Rs256(Box::new(generate_key("webauthn"))),
             "ES384" => Self::Es384(loop {
                 let mut secret = [0; 48];
                 rand::thread_rng().fill(&mut secret[..]);
@@ -200,8 +202,12 @@ impl Key {
 
     fn sign(&self, message: &[u8]) -> Vec<u8> {
         match self {
-            Self::Es256(key) => Signer::<p256::ecdsa::DerSignature>::sign(key, message).as_bytes().to_vec(),
-            Self::Es384(key) => Signer::<p384::ecdsa::DerSignature>::sign(key, message).as_bytes().to_vec(),
+            Self::Es256(key) => Signer::<p256::ecdsa::DerSignature>::sign(key, message)
+                .as_bytes()
+                .to_vec(),
+            Self::Es384(key) => Signer::<p384::ecdsa::DerSignature>::sign(key, message)
+                .as_bytes()
+                .to_vec(),
             Self::Rs256(key) => key
                 .sign(&CoreJwsSigningAlgorithm::RsaSsaPkcs1V15Sha256, message)
                 .unwrap(),

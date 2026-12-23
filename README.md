@@ -10,7 +10,7 @@ The standard is written down in [docs/standard.md](docs/standard.md); the scope 
 
 - **OIDC**: sign in through any OpenID Connect provider (Keycloak, Authentik, Authelia, Cloudflare Access, Google, Microsoft Entra ID, GitLab…), plus GitHub, which uses OAuth2.
 - **Proxy**: trust the identity set by a declared reverse proxy (Authelia, Authentik, oauth2-proxy), and verify the signed token of Cloudflare Access.
-- **Local accounts**: password and TOTP, for installs without an identity provider and as a break-glass account. The settings switch exists; the module comes later.
+- **Local accounts**: password and TOTP, for installs without an identity provider and as a break-glass account. The settings switch exists; the module comes later. **Security keys and passkeys** are already there, behind the `webauthn` feature.
 
 The library returns a verified identity: issuer, subject, email, and whether the email is verified. An OIDC sign-in can also pass on the person's groups, as the provider sends them; granting rights from them stays in the application, as do accounts, sessions and storage. It depends on no web framework and no async runtime, and builds for Cloudflare Workers (`wasm32-unknown-unknown`).
 
@@ -86,6 +86,25 @@ if let Some(identity) = proxy.authenticate(&http, peer, &headers).await? {
     // Find the account linked to (identity.issuer, identity.subject).
 }
 ```
+
+**Security keys and passkeys**, with `cargo add one-auth --features webauthn` and `AUTH_LOCAL_WEBAUTHN_RP_ID`, `_ORIGINS`:
+
+```rust
+use one_auth::webauthn::{User, WebAuthn};
+
+let webauthn = WebAuthn::new(settings.local.webauthn.as_ref().expect("configured"))?;
+
+// Registration. Keep `ceremony.pending` for 5 minutes under a `__Host-` cookie, send
+// `ceremony.options` to `navigator.credentials.create()`, then store the record.
+let ceremony = webauthn.start_registration(&User { handle, name: email, display_name }, &records)?;
+let record = webauthn.finish_registration(pending, &posted_json)?;
+
+// Sign-in: `start_authentication(&records)` after the password, or `start_passwordless()`,
+// then `identify` the response to find the record by its credential ID.
+let record = webauthn.finish_authentication(pending, &posted_json, record)?;
+```
+
+Not available on `wasm32-unknown-unknown`. The rules are in [the standard](docs/standard.md#security-keys-and-passkeys).
 
 **HTTP client.** Requests to providers go through a client the application provides, as `oauth2`'s `AsyncHttpClient` (re-exported). It must not follow redirections, and must give up on a request after 10 seconds: the library has no timer of its own (it brings no runtime and also builds for `wasm32-unknown-unknown`), so a provider that never answers would otherwise hold the sign-in for as long as the client waits. With `oauth2 = { version = "5", features = ["reqwest"] }`, a `reqwest::Client` (0.12) built with `.redirect(reqwest::redirect::Policy::none())` and `.timeout(Duration::from_secs(10))` is one; any other client fits in a closure `Fn(HttpRequest) -> impl Future<Output = Result<HttpResponse, E>>`.
 

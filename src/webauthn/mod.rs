@@ -217,7 +217,10 @@ impl WebAuthn {
             return Err(invalid("the credential is not one of the account's"));
         }
         let credentials: Vec<Credential> = records.iter().map(|record| record.credential.clone()).collect();
-        let listed = credentials.iter().map(|credential| credential.cred_id.clone()).collect();
+        let listed = credentials
+            .iter()
+            .map(|credential| credential.cred_id.clone())
+            .collect();
         let (challenge, state) = self.challenge(credentials, UserVerificationPolicy::Preferred)?;
         ceremony(
             &challenge,
@@ -307,7 +310,10 @@ impl WebAuthn {
             .core
             .new_challenge_authenticate_builder(credentials, Some(policy))
             .map_err(cannot_start)?;
-        let (challenge, state) = self.core.generate_challenge_authenticate(builder).map_err(cannot_start)?;
+        let (challenge, state) = self
+            .core
+            .generate_challenge_authenticate(builder)
+            .map_err(cannot_start)?;
         let options = serde_json::to_value(&challenge.public_key).map_err(|_| invalid(CANNOT_START))?;
         Ok((options, state))
     }
