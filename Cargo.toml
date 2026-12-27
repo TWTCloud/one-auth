@@ -46,7 +46,7 @@ p256 = "0.14"
 p384 = "0.14"
 pollster = "0.4"
 rand = "0.8"
-rsa = "0.9"
+rsa = "0.10"
 
 # RSA key generation in the tests is very slow without optimisation.
 [profile.dev.package.num-bigint-dig]

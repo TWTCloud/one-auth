@@ -1482,7 +1482,7 @@ dependencies = [
  "p384",
  "pollster",
  "rand 0.8.8",
- "rsa 0.9.10",
+ "rsa 0.10.0",
  "serde",
  "serde_json",
  "subtle",
