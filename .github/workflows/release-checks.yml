@@ -1,16 +1,9 @@
 name: release-checks
 
 on:
+  workflow_call:
   push:
     branches: [main]
-    paths:
-      - '.github/workflows/**'
-      - 'scripts/**'
-      - 'Cargo.toml'
-      - 'Cargo.lock'
-      - 'e2e/Cargo.toml'
-      - 'js/package*.json'
-  pull_request:
     paths:
       - '.github/workflows/**'
       - 'scripts/**'
