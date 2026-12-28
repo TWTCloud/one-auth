@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
-import { constants, generateKeyPairSync, randomBytes, sign, type KeyObject } from 'node:crypto';
+import { constants, createHash, generateKeyPairSync, randomBytes, sign, type KeyObject } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 
 import { OneAuthError } from '../error.ts';
-import { Secret } from '../settings.ts';
+import { readSettings } from '../settings.ts';
 import { MockHttp } from '../testing/index.ts';
 import { Oidc } from './index.ts';
 
@@ -17,6 +17,10 @@ const CALLBACK = 'https://app.example.test/login/oidc/keycloak/callback';
 const CLIENT_ID = 'app';
 const SUBJECT = '248289761001';
 const EMAIL = 'jane.doe@example.test';
+const MS_BASE = 'https://login.microsoftonline.com';
+const MS_TEMPLATE = `${MS_BASE}/{tenantid}/v2.0`;
+const MS_COMMON = `${MS_BASE}/common/v2.0`;
+const MS_TENANT = '11111111-2222-3333-4444-555555555555';
 
 type Json = Record<string, unknown>;
 
@@ -36,11 +40,15 @@ interface Reply {
 interface Outcome {
   ok?: true;
   email?: string;
+  email_verified?: boolean;
+  issuer?: string;
+  subject?: string;
   error?: string;
   reason?: string;
   step?: string;
   status?: number;
   oauth_error?: string;
+  setting?: string;
 }
 
 interface Scenario {
@@ -54,6 +62,7 @@ interface Scenario {
   redirect_url?: string;
   discovery?: Json;
   discovery_remove?: string[];
+  microsoft?: { kind?: false; issuer?: string; tenant?: string; assume_email_verified?: boolean; settings_file?: boolean; reauthenticate?: boolean };
 }
 
 interface Key {
@@ -79,13 +88,18 @@ const keys: Record<string, Key> = {
 
 class Values {
   readonly now = Math.floor(Date.now() / 1000);
+  readonly issuer: string;
   nonce = '';
+
+  constructor(issuer: string) {
+    this.issuer = issuer;
+  }
 
   resolve<T>(value: T): T {
     if (typeof value === 'string') {
       const time = /^\$now([+-]\d+)?$/.exec(value);
       if (time !== null) return (this.now + Number(time[1] ?? 0)) as T;
-      const named: Record<string, string> = { issuer: ISSUER, client: CLIENT_ID, subject: SUBJECT, nonce: this.nonce };
+      const named: Record<string, string> = { issuer: this.issuer, client: CLIENT_ID, subject: SUBJECT, nonce: this.nonce };
       return value.replace(/\$(issuer|client|subject|nonce)/g, (_, name: string) => named[name]!) as T;
     }
     if (Array.isArray(value)) return value.map((item) => this.resolve(item)) as T;
@@ -127,7 +141,8 @@ function jwt(spec: Signed, claims: Json, values: Values): string {
 }
 
 function published(scenario: Scenario): Json[] {
-  return (scenario.publish ?? ['main']).map((entry) => {
+  const defaults = scenario.microsoft === undefined ? ['main'] : [{ key: 'main', jwk: { issuer: MS_TEMPLATE } }];
+  return (scenario.publish ?? defaults).map((entry) => {
     if (typeof entry === 'string') return keys[entry]!.jwk;
     if ('public' in entry) return entry.public;
     return { ...keys[entry.key]!.jwk, ...entry.jwk };
@@ -135,10 +150,14 @@ function published(scenario: Scenario): Json[] {
 }
 
 async function run(scenario: Scenario): Promise<Outcome> {
-  const values = new Values();
+  const microsoft = scenario.microsoft;
+  const usesMicrosoftKind = microsoft !== undefined && microsoft.kind !== false;
+  const configured = microsoft === undefined ? ISSUER : microsoft.issuer;
+  const tenant = microsoft === undefined ? undefined : microsoft.tenant ?? MS_TENANT;
+  const values = new Values(tenant === undefined ? ISSUER : `${MS_BASE}/${tenant}/v2.0`);
   const document = changed(
     {
-      issuer: ISSUER,
+      issuer: microsoft === undefined ? ISSUER : MS_TEMPLATE,
       authorization_endpoint: 'https://sso.example.test/realms/main/auth',
       token_endpoint: TOKEN,
       userinfo_endpoint: USERINFO,
@@ -150,24 +169,36 @@ async function run(scenario: Scenario): Promise<Outcome> {
     values.resolve(scenario.discovery),
     scenario.discovery_remove,
   );
+  const discoveryUrl = microsoft === undefined ? DISCOVERY : `${configured ?? MS_COMMON}/.well-known/openid-configuration`;
   const http = new MockHttp()
-    .reply('GET', DISCOVERY, 200, JSON.stringify(document))
+    .reply('GET', discoveryUrl, 200, JSON.stringify(document))
     .reply('GET', KEYS, 200, JSON.stringify({ keys: published(scenario) }));
   try {
-    const oidc = await Oidc.create(
-      {
-        providers: [
-          { name: 'keycloak', kind: 'oidc', issuer: ISSUER, clientId: CLIENT_ID, clientSecret: new Secret('client-s3cret'), label: 'Keycloak', assumeEmailVerified: false },
-        ],
-      },
-      { fetch: http.fetch },
-    );
-    const begin = await oidc.begin('keycloak', scenario.redirect_url ?? CALLBACK);
+    const settings = microsoft?.settings_file === true
+      ? readSettings({ auth: { oidc: { providers: [{
+          name: 'keycloak', client_id: CLIENT_ID, client_secret: 'fixture-secret',
+          ...(usesMicrosoftKind && { kind: 'microsoft' }),
+          ...(configured !== undefined && { issuer: configured }),
+        }] } } })
+      : readSettings({ env: {
+          AUTH_OIDC_PROVIDERS: 'keycloak',
+          AUTH_OIDC_KEYCLOAK_KIND: usesMicrosoftKind ? 'microsoft' : undefined,
+          AUTH_OIDC_KEYCLOAK_ISSUER: configured,
+          AUTH_OIDC_KEYCLOAK_CLIENT_ID: CLIENT_ID,
+          AUTH_OIDC_KEYCLOAK_CLIENT_SECRET: 'fixture-secret',
+          AUTH_OIDC_KEYCLOAK_ASSUME_EMAIL_VERIFIED: microsoft?.assume_email_verified?.toString(),
+        } });
+    const oidc = await Oidc.create(settings.oidc, { fetch: http.fetch });
+    const begin = await oidc.begin('keycloak', scenario.redirect_url ?? CALLBACK,
+      microsoft?.reauthenticate === true ? { reauthenticate: SUBJECT } : {});
     values.nonce = begin.pending.nonce ?? '';
 
     const idTokenSpec = scenario.id_token ?? {};
     const idClaims = changed(
-      { iss: ISSUER, aud: CLIENT_ID, sub: SUBJECT, exp: values.now + 300, iat: values.now, nonce: values.nonce, email: EMAIL, email_verified: true },
+      {
+        iss: values.issuer, aud: CLIENT_ID, sub: SUBJECT, exp: values.now + 300, iat: values.now,
+        nonce: values.nonce, email: EMAIL, email_verified: true, ...(tenant !== undefined && { tid: tenant }),
+      },
       values.resolve(idTokenSpec.claims),
       idTokenSpec.remove,
     );
@@ -187,7 +218,7 @@ async function run(scenario: Scenario): Promise<Outcome> {
         http.push('GET', USERINFO, userinfo.reply.status, userinfo.reply.content_type, values.resolve(userinfo.reply.body));
       } else {
         const base: Json = { sub: SUBJECT, email: EMAIL, email_verified: true };
-        if (userinfo.signed !== undefined) Object.assign(base, { iss: ISSUER, aud: CLIENT_ID });
+        if (userinfo.signed !== undefined) Object.assign(base, { iss: values.issuer, aud: CLIENT_ID });
         const claims = changed(base, values.resolve(userinfo.claims), userinfo.remove);
         if (userinfo.signed === undefined) {
           http.push('GET', USERINFO, 200, 'application/json', JSON.stringify(claims));
@@ -198,7 +229,17 @@ async function run(scenario: Scenario): Promise<Outcome> {
     }
 
     const login = await oidc.finish('keycloak', { ...begin.pending }, `state=${begin.pending.state}&code=the-code`);
-    return { ok: true, ...(login.identity.email === undefined ? {} : { email: login.identity.email }) };
+    if (usesMicrosoftKind) {
+      const authorize = new URL(begin.authorizationUrl).searchParams;
+      const verifier = begin.pending.pkce_verifier;
+      assert.equal(authorize.get('code_challenge_method'), 'S256');
+      assert.equal(authorize.get('code_challenge'), createHash('sha256').update(verifier).digest('base64url'));
+      assert.equal(new URLSearchParams(http.last(TOKEN).body).get('code_verifier'), verifier);
+    }
+    return {
+      ok: true, issuer: login.identity.issuer, subject: login.identity.subject, email_verified: login.identity.emailVerified,
+      ...(login.identity.email === undefined ? {} : { email: login.identity.email }),
+    };
   } catch (error) {
     if (!(error instanceof OneAuthError)) return { error: `thrown: ${String(error)}` };
     const outcome: Outcome = { error: error.code };
@@ -206,15 +247,17 @@ async function run(scenario: Scenario): Promise<Outcome> {
     if (error.step !== undefined) outcome.step = error.step;
     if (error.status !== undefined) outcome.status = error.status;
     if (error.error !== undefined) outcome.oauth_error = error.error;
+    if (error.setting !== undefined) outcome.setting = error.setting;
     return outcome;
   }
 }
 
 function matches(expected: Outcome, outcome: Outcome): boolean {
   if (expected.ok === true) {
-    return outcome.ok === true && (expected.email === undefined || expected.email === outcome.email);
+    return (['ok', 'email', 'email_verified', 'issuer', 'subject'] as const)
+      .every((field) => expected[field] === undefined || expected[field] === outcome[field]);
   }
-  return (['error', 'reason', 'step', 'status', 'oauth_error'] as const).every((field) => expected[field] === outcome[field]);
+  return (['error', 'reason', 'step', 'status', 'oauth_error', 'setting'] as const).every((field) => expected[field] === outcome[field]);
 }
 
 test('parity_scenarios_behave_alike', async () => {

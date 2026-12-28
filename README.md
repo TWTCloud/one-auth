@@ -45,6 +45,8 @@ AUTH_LOCAL_ENABLED=true
 
 The full table, and what each mode checks, is in [docs/standard.md](docs/standard.md). Settings for each provider are in [docs/providers.md](docs/providers.md).
 
+Set `AUTH_OIDC_<NAME>_KIND=microsoft` to sign in with work, school and personal Microsoft accounts. The default `common` authority accepts all three, and `ISSUER` can select `organizations` or `consumers`. Link accounts by the issuer and subject returned by the library. Microsoft email addresses are always unverified in this mode. See the [Microsoft Entra ID setup](docs/providers.md#microsoft-entra-id).
+
 ## Usage
 
 Read the settings and build the modes once, when the application starts:

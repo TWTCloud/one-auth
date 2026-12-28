@@ -77,7 +77,7 @@ pub enum Error {
     /// The provider's mapping, or the setting, needs changing. Never returned without
     /// `groups_claim`.
     InvalidGroups,
-    /// The provider cannot reauthenticate: GitHub.
+    /// The provider cannot reauthenticate with only the expected subject.
     ReauthenticationUnsupported,
     /// Reauthentication was asked, but the provider did not prove a recent authentication.
     ReauthenticationNotProven,

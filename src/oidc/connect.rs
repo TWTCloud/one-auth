@@ -13,8 +13,8 @@ use oauth2::{
 };
 use openidconnect::core::{CoreClient, CoreErrorResponseType, CoreGenderClaim, CoreJsonWebKeySet};
 use openidconnect::{
-    AccessToken, AdditionalClaims, AuthorizationCode, ClaimsVerificationError, EndpointSet, Nonce, OAuth2TokenResponse,
-    PkceCodeVerifier, RedirectUrl, StandardTokenResponse, SubjectIdentifier, UserInfoClaims, UserInfoError,
+    AccessToken, AdditionalClaims, AuthorizationCode, ClaimsVerificationError, EndpointSet, IdTokenClaims, Nonce,
+    OAuth2TokenResponse, PkceCodeVerifier, RedirectUrl, StandardTokenResponse, UserInfoClaims, UserInfoError,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -148,12 +148,16 @@ where
         .id_token
         .as_deref()
         .ok_or(Error::InvalidIdToken { reason: "missing" })?;
+    let expected = match discovered.microsoft {
+        Some(authority) => keys::ExpectedIssuer::Microsoft(authority, &discovered.issuer),
+        None => keys::ExpectedIssuer::Exact(&discovered.issuer),
+    };
     let claims = keys::verified_claims(
         &discovered.keys,
         http,
         id_token,
         provider.client_id.as_str(),
-        &discovered.issuer,
+        expected,
         &exchange.nonce,
         invalid_id_token,
     )
@@ -188,12 +192,13 @@ where
         Some(name) => self::groups(claims.additional_claims(), name)?,
         None => None,
     };
-    let needs_email = email.is_none() || email_verified.is_none();
+    let microsoft = discovered.microsoft.is_some();
+    let needs_email = email.is_none() || (!microsoft && email_verified.is_none());
     let needs_groups = groups_claim.is_some() && groups.is_none();
     if (needs_email || needs_groups)
         && let Some(url) = &discovered.userinfo_endpoint
     {
-        let userinfo = userinfo(provider, discovered, http, url, tokens.access_token(), claims.subject()).await?;
+        let userinfo = userinfo(provider, discovered, http, url, tokens.access_token(), &claims).await?;
         if needs_email && let Some(found) = userinfo.email() {
             email = Some(found.as_str().to_owned());
             // An explicit `false` in the ID token stands unless userinfo says otherwise.
@@ -207,9 +212,9 @@ where
     }
     let email = email.as_deref().and_then(normalize_email);
     let identity = Identity {
-        issuer: discovered.issuer.as_str().to_owned(),
+        issuer: claims.issuer().as_str().to_owned(),
         subject: claims.subject().as_str().to_owned(),
-        email_verified: email.is_some() && email_verified.unwrap_or(provider.assume_email_verified),
+        email_verified: !microsoft && email.is_some() && email_verified.unwrap_or(provider.assume_email_verified),
         email,
     };
     Ok(Verified {
@@ -280,7 +285,7 @@ async fn userinfo<C>(
     http: &C,
     url: &Url,
     access_token: &AccessToken,
-    subject: &SubjectIdentifier,
+    id_claims: &IdTokenClaims<OtherClaims, CoreGenderClaim>,
 ) -> Result<UserInfoClaims<OtherClaims, CoreGenderClaim>, Error>
 where
     C: for<'c> AsyncHttpClient<'c>,
@@ -325,14 +330,15 @@ where
                 http,
                 &token,
                 provider.client_id.as_str(),
-                discovered.issuer.as_str(),
+                id_claims.issuer(),
+                discovered.microsoft.is_some(),
             )
             .await?
             .ok_or_else(unreadable)?
         }
         _ => return Err(refused),
     };
-    UserInfoClaims::from_json::<Infallible>(&body, Some(subject)).map_err(|error| match error {
+    UserInfoClaims::from_json::<Infallible>(&body, Some(id_claims.subject())).map_err(|error| match error {
         UserInfoError::ClaimsVerification(ClaimsVerificationError::InvalidSubject(_)) => Error::SubjectMismatch,
         _ => unreadable(),
     })

@@ -1,5 +1,6 @@
 //! Signing keys of a provider, and verification of the tokens they sign.
 
+use std::borrow::Cow;
 use std::ops::RangeInclusive;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -22,6 +23,7 @@ use serde_json::{Map, Value};
 
 use crate::error::{Error, Step};
 use crate::fetch;
+use crate::oidc::microsoft::{self, Authority};
 use crate::retry::Attempts;
 
 /// How long a key set is used as it is. Then it is fetched again, so that a rotation is followed
@@ -181,7 +183,12 @@ impl KeySet {
     /// key type and curve of the algorithm, the token's key ID when it names one, no other
     /// algorithm, no other use than signing, verification among the operations when they are
     /// listed, and an RSA modulus of 2048 to 4096 bits.
-    fn candidates(&self, alg: Option<&CoreJwsSigningAlgorithm>, kid: Option<&str>) -> CoreJsonWebKeySet {
+    fn candidates(
+        &self,
+        alg: Option<&CoreJwsSigningAlgorithm>,
+        kid: Option<&str>,
+        microsoft_issuer: Option<&IssuerUrl>,
+    ) -> CoreJsonWebKeySet {
         let Some((alg, (key_type, curve))) = alg.and_then(|alg| Some((alg, key_type(alg)?))) else {
             return CoreJsonWebKeySet::default();
         };
@@ -193,6 +200,7 @@ impl KeySet {
                 let text = |name: &str| key.get(name).and_then(Value::as_str);
                 text("kty") == Some(key_type)
                     && kid.is_none_or(|kid| text("kid") == Some(kid))
+                    && microsoft_issuer.is_none_or(|issuer| microsoft::permits_key(key, issuer))
                     && key.get("alg").is_none_or(|key_alg| Some(key_alg) == alg_name.as_ref())
                     && key.get("use").is_none_or(|key_use| key_use.as_str() == Some("sig"))
                     && match key.get("key_ops") {
@@ -290,6 +298,11 @@ impl<'t> Jws<'t> {
     }
 }
 
+pub(crate) enum ExpectedIssuer<'a> {
+    Exact(&'a IssuerUrl),
+    Microsoft(Authority, &'a IssuerUrl),
+}
+
 /// Verifies a token shaped like an ID token: its form, signature, issuer, audience, times and
 /// nonce, fetching the keys again once when no key may have signed it. `invalid` builds the error
 /// for a refused token from the reason.
@@ -298,7 +311,7 @@ pub(crate) async fn verified_claims<C, N, AC>(
     http: &C,
     token: &str,
     audience: &str,
-    issuer: &IssuerUrl,
+    expected: ExpectedIssuer<'_>,
     nonce: N,
     invalid: fn(&'static str) -> Error,
 ) -> Result<IdTokenClaims<AC, CoreGenderClaim>, Error>
@@ -312,12 +325,19 @@ where
         token.parse().map_err(|_| malformed())?;
     let jws = Jws::decode(token).ok_or_else(malformed)?;
     let not_before = checked_times(&jws.claims).ok_or_else(malformed)?;
+    let (issuer, microsoft) = match expected {
+        ExpectedIssuer::Exact(issuer) => (Cow::Borrowed(issuer), false),
+        ExpectedIssuer::Microsoft(authority, discovered) => (
+            Cow::Owned(authority.token_issuer(discovered, &jws.claims).map_err(invalid)?),
+            true,
+        ),
+    };
     let alg = parsed.signing_alg().ok();
     let verify = |key_set: &KeySet| {
         let verifier = CoreIdTokenVerifier::new_public_client(
             ClientId::new(audience.to_owned()),
-            issuer.clone(),
-            key_set.candidates(alg, jws.kid()),
+            issuer.as_ref().clone(),
+            key_set.candidates(alg, jws.kid(), microsoft.then_some(issuer.as_ref())),
         )
         .set_allowed_algs(ALLOWED_ALGORITHMS)
         .set_time_fn(|| Utc::now() - CLOCK_SKEW);
@@ -339,7 +359,8 @@ pub(crate) async fn verified_payload<C>(
     http: &C,
     token: &str,
     audience: &str,
-    issuer: &str,
+    issuer: &IssuerUrl,
+    microsoft: bool,
 ) -> Result<Option<Vec<u8>>, Error>
 where
     C: for<'c> AsyncHttpClient<'c>,
@@ -347,12 +368,16 @@ where
     let Some(jws) = Jws::decode(token) else {
         return Ok(None);
     };
-    let Some(alg) = jws.allowed_alg().filter(|_| jws.names(issuer, audience)) else {
+    let Some(alg) = jws.allowed_alg().filter(|_| jws.names(issuer.as_str(), audience)) else {
         return Ok(None);
     };
     let verify = |key_set: &KeySet| {
         use ClaimsVerificationError::SignatureVerification;
-        match key_set.candidates(Some(&alg), jws.kid()).keys().as_slice() {
+        match key_set
+            .candidates(Some(&alg), jws.kid(), microsoft.then_some(issuer))
+            .keys()
+            .as_slice()
+        {
             [key] => key
                 .verify_signature(&alg, jws.signing_input.as_bytes(), &jws.signature)
                 .map_err(SignatureVerification),

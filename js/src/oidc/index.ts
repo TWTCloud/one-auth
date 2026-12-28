@@ -128,6 +128,7 @@ export class Oidc {
     let url: URL;
     let nonce: string | undefined;
     if (chosen.protocol.kind === 'oidc') {
+      checkReauthentication(chosen.protocol.discovery, options.reauthenticate);
       const discovered = await chosen.protocol.discovery.get();
       nonce = randomToken();
       url = new URL(discovered.authorizationEndpoint);
@@ -179,6 +180,7 @@ export class Oidc {
     checkedRedirectUrl(stored.redirect_url);
     let verified: Verified;
     if (chosen.protocol.kind === 'oidc') {
+      checkReauthentication(chosen.protocol.discovery, stored.reauthenticate);
       const discovered = await chosen.protocol.discovery.get();
       checkIssuer(callback, discovered.issuer, discovered.requiresIssuer);
       if (stored.nonce === undefined) {
@@ -283,6 +285,9 @@ async function createProvider(entry: ProviderSettings, fetch: Fetch): Promise<Pr
   let protocol: Protocol;
   if (entry.kind === 'github') {
     protocol = { kind: 'github', github: new Github(entry.issuer, setting('issuer')) };
+  } else if (entry.kind === 'microsoft') {
+    if (entry.assumeEmailVerified) fail('assume_email_verified', 'does not apply to Microsoft');
+    protocol = { kind: 'oidc', discovery: Discovery.microsoft(entry.issuer, setting('issuer'), fetch) };
   } else {
     if (entry.issuer === undefined) fail('issuer', 'is missing');
     protocol = { kind: 'oidc', discovery: new Discovery(entry.issuer as string, setting('issuer'), fetch) };
@@ -298,6 +303,12 @@ async function createProvider(entry: ProviderSettings, fetch: Fetch): Promise<Pr
     protocol,
     fetch,
   };
+}
+
+function checkReauthentication(discovery: Discovery, subject: string | undefined): void {
+  if (subject !== undefined && discovery.microsoft !== undefined && discovery.microsoft !== 'consumers') {
+    throw new OneAuthError('reauthentication_unsupported');
+  }
 }
 
 function isValidName(name: string): boolean {

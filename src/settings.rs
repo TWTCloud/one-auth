@@ -11,6 +11,8 @@ use subtle::ConstantTimeEq;
 
 use crate::Error;
 
+pub(crate) const MICROSOFT_EMAIL_VERIFICATION_PROBLEM: &str = "does not apply to Microsoft";
+
 /// Every authentication setting of an application.
 ///
 /// Deserialize it from the `auth` key of a settings file, or read it with
@@ -40,37 +42,76 @@ pub struct OidcSettings {
 
 /// One `auth.oidc.providers[]` entry.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(try_from = "ProviderSettingsInput")]
 pub struct ProviderSettings {
     /// Name used in the callback path and in variable names: `[a-z0-9-]`, 32 characters at most.
     pub name: String,
     /// The protocol.
-    #[serde(default)]
     pub kind: ProviderKind,
-    /// Issuer URL. Required for OpenID Connect; `https://github.com` by default for GitHub.
-    #[serde(default)]
+    /// Issuer URL. Required for generic OIDC; optional for GitHub and Microsoft.
     pub issuer: Option<String>,
     /// Client ID registered with the provider.
     pub client_id: String,
     /// The client secret itself, exclusive with `client_secret_file`.
-    #[serde(default)]
     pub client_secret: Option<Secret>,
     /// A file holding the client secret, exclusive with `client_secret`.
-    #[serde(default)]
     pub client_secret_file: Option<PathBuf>,
     /// Text of the sign-in button. The name by default.
-    #[serde(default)]
     pub label: Option<String>,
     /// Scopes to ask for. `openid,email` by default, `user:email` for GitHub.
-    #[serde(default)]
     pub scopes: Option<Vec<String>>,
     /// Treat the email as verified when the provider says nothing about it.
-    #[serde(default)]
     pub assume_email_verified: bool,
     /// Top-level claim holding the person's groups, read from the ID token, then from userinfo.
     /// Unset: groups are not read. OpenID Connect only.
-    #[serde(default)]
     pub groups_claim: Option<String>,
+}
+
+/// Keeps an explicit boolean distinct from an absent setting during deserialization.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProviderSettingsInput {
+    name: String,
+    #[serde(default)]
+    kind: ProviderKind,
+    issuer: Option<String>,
+    client_id: String,
+    client_secret: Option<Secret>,
+    client_secret_file: Option<PathBuf>,
+    label: Option<String>,
+    scopes: Option<Vec<String>>,
+    #[serde(default, deserialize_with = "present_boolean")]
+    assume_email_verified: Option<bool>,
+    groups_claim: Option<String>,
+}
+
+fn present_boolean<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<bool>, D::Error> {
+    bool::deserialize(deserializer).map(Some)
+}
+
+impl TryFrom<ProviderSettingsInput> for ProviderSettings {
+    type Error = Error;
+
+    fn try_from(input: ProviderSettingsInput) -> Result<Self, Error> {
+        if input.kind == ProviderKind::Microsoft && input.assume_email_verified.is_some() {
+            return Err(Error::settings(
+                format!("auth.oidc.providers[{}].assume_email_verified", input.name),
+                MICROSOFT_EMAIL_VERIFICATION_PROBLEM,
+            ));
+        }
+        Ok(Self {
+            name: input.name,
+            kind: input.kind,
+            issuer: input.issuer,
+            client_id: input.client_id,
+            client_secret: input.client_secret,
+            client_secret_file: input.client_secret_file,
+            label: input.label,
+            scopes: input.scopes,
+            assume_email_verified: input.assume_email_verified.unwrap_or(false),
+            groups_claim: input.groups_claim,
+        })
+    }
 }
 
 /// The protocol a provider speaks.
@@ -82,6 +123,8 @@ pub enum ProviderKind {
     Oidc,
     /// GitHub, which only offers OAuth2.
     Github,
+    /// Microsoft Entra ID v2.0 across tenants and for personal accounts.
+    Microsoft,
 }
 
 /// The `auth.proxy` block.
@@ -201,8 +244,14 @@ impl AuthSettings {
             let kind = match vars.get(&key("KIND")).as_deref() {
                 None | Some("oidc") => ProviderKind::Oidc,
                 Some("github") => ProviderKind::Github,
-                Some(_) => return Err(Error::settings(key("KIND"), "must be oidc or github")),
+                Some("microsoft") => ProviderKind::Microsoft,
+                Some(_) => return Err(Error::settings(key("KIND"), "must be oidc, github or microsoft")),
             };
+            let email_setting = key("ASSUME_EMAIL_VERIFIED");
+            let assume_email_verified = vars.boolean(&email_setting)?;
+            if kind == ProviderKind::Microsoft && assume_email_verified.is_some() {
+                return Err(Error::settings(email_setting, MICROSOFT_EMAIL_VERIFICATION_PROBLEM));
+            }
             providers.push(ProviderSettings {
                 kind,
                 issuer: vars.get(&key("ISSUER")),
@@ -211,7 +260,7 @@ impl AuthSettings {
                 client_secret_file: vars.get(&key("CLIENT_SECRET_FILE")).map(PathBuf::from),
                 label: vars.get(&key("LABEL")),
                 scopes: vars.list(&key("SCOPES"))?,
-                assume_email_verified: vars.boolean(&key("ASSUME_EMAIL_VERIFIED"))?.unwrap_or(false),
+                assume_email_verified: assume_email_verified.unwrap_or(false),
                 groups_claim: vars.get(&key("GROUPS_CLAIM")),
                 name,
             });
@@ -514,6 +563,27 @@ mod tests {
             ("AUTH_OIDC_CORP_CLIENT_ID", "app"),
         ])));
         assert_eq!(setting, "AUTH_OIDC_CORP_KIND");
+    }
+
+    #[test]
+    fn refuses_explicit_microsoft_email_verification_in_settings_file() {
+        for value in [true, false] {
+            let result = serde_json::from_value::<AuthSettings>(serde_json::json!({
+                "oidc": {"providers": [{
+                    "name": "microsoft",
+                    "kind": "microsoft",
+                    "client_id": "app",
+                    "client_secret": "fixture-secret",
+                    "assume_email_verified": value,
+                }]}
+            }));
+            let error = result.unwrap_err().to_string();
+            assert!(
+                error.contains("auth.oidc.providers[microsoft].assume_email_verified"),
+                "{error}"
+            );
+            assert!(error.contains(MICROSOFT_EMAIL_VERIFICATION_PROBLEM), "{error}");
+        }
     }
 
     #[test]

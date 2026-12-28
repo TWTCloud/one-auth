@@ -11,6 +11,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value};
 use url::Url;
 
+use super::microsoft::Authority;
 use crate::error::{Error, Step};
 use crate::fetch;
 use crate::keys::KeyCache;
@@ -22,6 +23,7 @@ const MAX_AGE: TimeDelta = TimeDelta::hours(24);
 /// The issuer as configured, and what discovery said about it.
 pub(super) struct Discovery {
     issuer: IssuerUrl,
+    microsoft: Option<Authority>,
     loopback: bool,
     state: Mutex<State>,
 }
@@ -38,6 +40,7 @@ pub(super) struct Discovered {
     /// The issuer as the provider writes it, which may differ from the configured one by a
     /// trailing slash.
     pub(super) issuer: IssuerUrl,
+    pub(super) microsoft: Option<Authority>,
     pub(super) authorization_endpoint: AuthUrl,
     pub(super) token_endpoint: TokenUrl,
     pub(super) userinfo_endpoint: Option<Url>,
@@ -63,10 +66,22 @@ impl Discovery {
             })
             .ok_or_else(|| Error::settings(setting, "must be an HTTPS URL"))?;
         Ok(Self {
+            microsoft: None,
             loopback: fetch::is_loopback(&url),
             issuer: IssuerUrl::new(issuer.to_owned()).map_err(|_| Error::settings(setting, "must be an HTTPS URL"))?,
             state: Mutex::default(),
         })
+    }
+
+    pub(super) fn microsoft(issuer: Option<&str>, setting: &str) -> Result<Self, Error> {
+        let (authority, issuer) = Authority::configure(issuer, setting)?;
+        let mut discovery = Self::new(issuer, setting)?;
+        discovery.microsoft = Some(authority);
+        Ok(discovery)
+    }
+
+    pub(super) fn supports_reauthentication(&self) -> bool {
+        self.microsoft.is_none_or(Authority::has_fixed_issuer)
     }
 
     /// The discovery document, read again once a day. While the provider fails, the last good
@@ -122,7 +137,11 @@ impl Discovery {
         // `null` is absent, as for every optional field.
         let field = |name: &str| document.get(name).filter(|value| !value.is_null());
         let issuer = field("issuer").and_then(Value::as_str).ok_or_else(unreadable)?;
-        if !same_issuer(issuer, self.issuer.as_str()) {
+        let issuer_matches = match self.microsoft {
+            Some(authority) => issuer == authority.discovery_issuer(),
+            None => same_issuer(issuer, self.issuer.as_str()),
+        };
+        if !issuer_matches {
             return Err(Error::IssuerMismatch);
         }
         let endpoint = |name: &str| {
@@ -153,6 +172,7 @@ impl Discovery {
         };
         Ok(Discovered {
             issuer: IssuerUrl::new(issuer.to_owned()).map_err(|_| unreadable())?,
+            microsoft: self.microsoft,
             authorization_endpoint: AuthUrl::from_url(authorization_endpoint),
             token_endpoint: TokenUrl::from_url(token_endpoint),
             userinfo_endpoint,
