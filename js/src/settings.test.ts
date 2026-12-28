@@ -6,6 +6,16 @@ import { OneAuthError } from './error.ts';
 import { parseNetwork } from './networks.ts';
 import { readSettings, type AuthSettings } from './settings.ts';
 
+test('refuses_explicit_microsoft_email_verification_in_settings_file', () => {
+  for (const value of [true, false]) {
+    assert.throws(() => readSettings({ auth: { oidc: { providers: [{
+      name: 'microsoft', kind: 'microsoft', client_id: 'app', client_secret: 'fixture-secret',
+      assume_email_verified: value,
+    }] } } }), (error) => error instanceof OneAuthError && error.code === 'settings' &&
+      error.setting === 'auth.oidc.providers[0].assume_email_verified');
+  }
+});
+
 const FILE_BLOCK = {
   oidc: {
     providers: [

@@ -1,6 +1,6 @@
 # one-auth for Node
 
-The [one-auth standard](https://github.com/TWTCloud/one-auth/blob/main/docs/standard.md) for Node back-ends: choosing an identity provider becomes a configuration choice, never a code change. It follows the standard as the Rust crate does at version 0.3.0, with the same settings and the same checks: both run the same scenarios, in `parity/scenarios.json` and `parity/webauthn.json`, and reach the same outcomes.
+The [one-auth standard](https://github.com/TWTCloud/one-auth/blob/main/docs/standard.md) for Node back-ends: choosing an identity provider becomes a configuration choice, never a code change. It follows the standard as the Rust crate does at version 0.3.0-beta.2, with the same settings and the same checks: both run the same scenarios, in `parity/scenarios.json` and `parity/webauthn.json`, and reach the same outcomes.
 
 - **OIDC**: sign in through any OpenID Connect provider (Keycloak, Authentik, Authelia, Google, Microsoft Entra ID, GitLab…), plus GitHub, which uses OAuth2.
 - **Proxy**: trust the identity set by a declared reverse proxy, and verify the signed token of Cloudflare Access.
@@ -31,6 +31,8 @@ const proxy = Proxy.create(settings.proxy);
 ```
 
 A wrong setting stops the application there, with a `OneAuthError` whose message names the setting, never its value. The variables, and what each mode checks, are in [the standard](https://github.com/TWTCloud/one-auth/blob/main/docs/standard.md); each provider's settings are in [docs/providers.md](https://github.com/TWTCloud/one-auth/blob/main/docs/providers.md).
+
+Set `AUTH_OIDC_<NAME>_KIND=microsoft` for work, school and personal Microsoft accounts. The default `common` authority accepts all three, and `ISSUER` can select `organizations` or `consumers`. The identity carries the actual tenant's issuer and has `emailVerified: false`. Leave `ASSUME_EMAIL_VERIFIED` unset. See the [Microsoft Entra ID setup](https://github.com/TWTCloud/one-auth/blob/main/docs/providers.md#microsoft-entra-id).
 
 ## Sign-in with Fastify
 
@@ -91,7 +93,7 @@ A pending login is a secret, plain JSON in the crate's shape, so either can read
 - find it through the cookie, never through the `state` parameter, and delete it before calling `finish`: a pending login is used once;
 - `BeginOptions.data` carries a value of the application's through the round trip, such as an invitation token; it comes back in `login.data`.
 
-`BeginOptions.reauthenticate`, given the subject of the person signed in, asks the provider to authenticate them again before a sensitive change: `login.reauthenticated` proves it, and anyone else is refused. GitHub cannot do it (`reauthentication_unsupported`): ask for a local factor instead.
+`BeginOptions.reauthenticate`, given the subject of the person signed in, asks the provider to authenticate them again before a sensitive change: `login.reauthenticated` proves it, and anyone else is refused. GitHub and Microsoft's `common` and `organizations` authorities return `reauthentication_unsupported`.
 
 Groups arrive in `login.groups`, unchanged, when the provider's `groups_claim` setting names the claim that carries them.
 

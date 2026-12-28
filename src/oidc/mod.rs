@@ -26,6 +26,7 @@ mod callback;
 mod connect;
 mod discovery;
 mod github;
+pub(crate) mod microsoft;
 #[cfg(test)]
 mod parity;
 #[cfg(test)]
@@ -47,7 +48,7 @@ use crate::Error;
 use crate::fetch;
 use crate::identity::Identity;
 use crate::keys::CLOCK_SKEW;
-use crate::settings::{OidcSettings, ProviderKind, ProviderSettings};
+use crate::settings::{MICROSOFT_EMAIL_VERIFICATION_PROBLEM, OidcSettings, ProviderKind, ProviderSettings};
 use discovery::Discovery;
 use github::Github;
 
@@ -206,6 +207,9 @@ impl Oidc {
         let (challenge, verifier) = PkceCodeChallenge::new_random_sha256();
         let (authorization_url, state, nonce) = match &provider.protocol {
             Protocol::OpenIdConnect(discovery) => {
+                if options.reauthenticate.is_some() && !discovery.supports_reauthentication() {
+                    return Err(Error::ReauthenticationUnsupported);
+                }
                 let discovered = discovery.get(http).await?;
                 let client = connect::client(provider, &discovered, redirect_url.clone());
                 let mut request = client
@@ -271,6 +275,9 @@ impl Oidc {
         let verifier = PkceCodeVerifier::new(pending.pkce_verifier);
         let (identity, auth_time, groups) = match &provider.protocol {
             Protocol::OpenIdConnect(discovery) => {
+                if pending.reauthenticate.is_some() && !discovery.supports_reauthentication() {
+                    return Err(Error::ReauthenticationUnsupported);
+                }
                 let discovered = discovery.get(http).await?;
                 callback::check_issuer(&callback, discovered.issuer.as_str(), discovered.requires_issuer)?;
                 let exchange = connect::Exchange {
@@ -354,7 +361,7 @@ impl Provider {
             return Err(Error::settings(setting(secret_setting), "is empty"));
         }
         let default_scopes: &[&str] = match entry.kind {
-            ProviderKind::Oidc => &["openid", "email"],
+            ProviderKind::Oidc | ProviderKind::Microsoft => &["openid", "email"],
             ProviderKind::Github => &["user:email"],
         };
         let scopes = entry
@@ -375,8 +382,8 @@ impl Provider {
             (ProviderKind::Github, Some(_)) => {
                 return Err(Error::settings(setting("groups_claim"), "does not apply to GitHub"));
             }
-            (ProviderKind::Oidc, Some("")) => return Err(Error::settings(setting("groups_claim"), "is empty")),
-            (ProviderKind::Oidc, Some(claim)) => Some(claim.to_owned()),
+            (_, Some("")) => return Err(Error::settings(setting("groups_claim"), "is empty")),
+            (_, Some(claim)) => Some(claim.to_owned()),
         };
         let protocol = match entry.kind {
             ProviderKind::Oidc => {
@@ -387,6 +394,15 @@ impl Provider {
                 Protocol::OpenIdConnect(Discovery::new(issuer, &setting("issuer"))?)
             }
             ProviderKind::Github => Protocol::Github(Github::new(entry.issuer.as_deref(), &setting("issuer"))?),
+            ProviderKind::Microsoft => {
+                if entry.assume_email_verified {
+                    return Err(Error::settings(
+                        setting("assume_email_verified"),
+                        MICROSOFT_EMAIL_VERIFICATION_PROBLEM,
+                    ));
+                }
+                Protocol::OpenIdConnect(Discovery::microsoft(entry.issuer.as_deref(), &setting("issuer"))?)
+            }
         };
         Ok(Self {
             label: entry.label.clone().unwrap_or_else(|| entry.name.clone()),
@@ -396,7 +412,7 @@ impl Provider {
             scopes: scopes
                 .into_iter()
                 // openidconnect always asks for `openid`.
-                .filter(|scope| !matches!(entry.kind, ProviderKind::Oidc) || scope != "openid")
+                .filter(|scope| entry.kind == ProviderKind::Github || scope != "openid")
                 .map(Scope::new)
                 .collect(),
             assume_email_verified: entry.assume_email_verified,

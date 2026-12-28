@@ -25,7 +25,7 @@ Every OpenID Connect provider needs a confidential client (with a secret), the a
 | Authelia | Yes | `prompt=login` and `auth_time` are supported. Authelia up to 4.39.28 loops on `max_age=0`, which is why the library sends 60. |
 | Cloudflare Access (OpenID Connect) | No | No `auth_time` is reported, and nothing is documented. |
 | Google | No | "Google does not support Google Account reauth requests." |
-| Microsoft Entra ID | With configuration, untested | Add the optional `auth_time` claim (see below). |
+| Microsoft Entra ID | With a fixed issuer and configuration, untested | Add the optional `auth_time` claim. `common` and `organizations` refuse reauthentication because the expected subject does not identify a tenant. |
 | GitLab | Unreliable | `auth_time` is the last sign-in time, which GitLab records at most once an hour. |
 | GitHub | No | OAuth2 only: refused before the redirection. |
 | Trusted proxy | No | The proxy decides; the application cannot ask. |
@@ -179,22 +179,29 @@ AUTH_OIDC_GOOGLE_LABEL=Google
 
 ## Microsoft Entra ID
 
-1. **App registrations** › **New registration**, single tenant, with the callback as a **Web** redirect URI.
+1. In **App registrations** › **New registration**, choose the supported account types and register the callback as a **Web** redirect URI.
 2. **Certificates & secrets** › **New client secret**.
 3. For reauthentication: **Token configuration** › **Add optional claim** › **ID** › `auth_time`.
 4. For groups: **Token configuration** › **Add groups claim**, pick the group types, and keep the claim in the ID token. In the application, set `AUTH_OIDC_ENTRA_GROUPS_CLAIM=groups`.
 
 ```sh
 AUTH_OIDC_PROVIDERS=entra
-AUTH_OIDC_ENTRA_ISSUER=https://login.microsoftonline.com/<tenant-id>/v2.0
+AUTH_OIDC_ENTRA_KIND=microsoft
 AUTH_OIDC_ENTRA_CLIENT_ID=<application-id>
 AUTH_OIDC_ENTRA_CLIENT_SECRET_FILE=/run/secrets/entra-client-secret
 AUTH_OIDC_ENTRA_LABEL=Microsoft
 ```
 
-- Use the tenant ID, a GUID: discovery returns it even when reached by domain name. Multi-tenant issuers (`common`, `organizations`) are not supported.
-- The `email` claim is optional, can be changed by the user's organization, and comes without `email_verified`. Never set `ASSUME_EMAIL_VERIFIED` for Entra ID, and keep linking accounts by subject only.
-- The subject is pairwise: stable for this application, different from the user's object ID.
+| Accounts | `AUTH_OIDC_ENTRA_ISSUER` |
+|---|---|
+| Work, school and personal accounts | Omit for the default `https://login.microsoftonline.com/common/v2.0` |
+| Work and school accounts across organizations | `https://login.microsoftonline.com/organizations/v2.0` |
+| Personal Microsoft accounts | `https://login.microsoftonline.com/consumers/v2.0` |
+
+For a single organization, omit `AUTH_OIDC_ENTRA_KIND` and set `AUTH_OIDC_ENTRA_ISSUER=https://login.microsoftonline.com/<tenant-id>/v2.0`. Use the tenant GUID that discovery returns.
+
+- Link accounts by the actual tenant issuer and the pairwise subject `sub`. The subject is stable for the application within the issuer.
+- The optional email can be set by the user's organization, so the Microsoft kind always reports it as unverified. Leave `ASSUME_EMAIL_VERIFIED` unset for all Entra registrations.
 - Groups are object IDs (GUIDs) by default. Above 200 groups, Entra ID takes the claim out of the token and points to Microsoft Graph instead, and its userinfo never gives groups: the library refuses the sign-in with `InvalidGroups` rather than report no groups. Choosing **Groups assigned to the application** keeps the list short. From Microsoft's documentation, untested.
 
 ## GitLab

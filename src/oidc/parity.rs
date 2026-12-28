@@ -14,12 +14,16 @@ use p256::ecdsa::signature::Signer;
 use rand::Rng;
 use serde_json::{Value, json};
 
-use super::tests::{CALLBACK, CLIENT_ID, DISCOVERY, ISSUER, KEYS, SUBJECT, TOKEN, USERINFO, discovery, oidc};
-use super::{BeginOptions, Login};
+use super::tests::{CALLBACK, CLIENT_ID, DISCOVERY, ISSUER, KEYS, SUBJECT, TOKEN, USERINFO, discovery};
+use super::{BeginOptions, Login, Oidc};
 use crate::test_support::{MockHttp, block_on, generate_key};
-use crate::{Error, Step};
+use crate::{AuthSettings, Error, Step};
 
 const SCENARIOS: &str = include_str!("../../parity/scenarios.json");
+const MS_BASE: &str = "https://login.microsoftonline.com";
+const MS_TEMPLATE: &str = "https://login.microsoftonline.com/{tenantid}/v2.0";
+const MS_COMMON: &str = "https://login.microsoftonline.com/common/v2.0";
+const MS_TENANT: &str = "11111111-2222-3333-4444-555555555555";
 
 #[test]
 fn parity_scenarios_behave_alike() {
@@ -50,27 +54,62 @@ fn parity_scenarios_behave_alike() {
 
 /// Starts a sign-in, answers as the scenario says, and finishes it.
 fn run(scenario: &Value, keys: &Keys) -> Result<Login, Error> {
-    let mut document = discovery(ISSUER);
-    edit(
+    let microsoft = scenario.get("microsoft");
+    let uses_microsoft_kind = microsoft.is_some_and(|spec| spec["kind"] != false);
+    let configured = microsoft.map_or(Some(ISSUER), |spec| spec["issuer"].as_str());
+    let tenant = microsoft.map(|spec| spec["tenant"].as_str().unwrap_or(MS_TENANT));
+    let mut values = Values {
+        nonce: String::new(),
+        now: Utc::now().timestamp(),
+        issuer: tenant.map_or_else(|| ISSUER.to_owned(), |tenant| format!("{MS_BASE}/{tenant}/v2.0")),
+        tenant,
+    };
+    let mut document = discovery(if microsoft.is_some() { MS_TEMPLATE } else { ISSUER });
+    values.edit(
         &mut document,
         scenario.get("discovery"),
         scenario.get("discovery_remove"),
     );
+    let default_keys = json!([{"key": "main", "jwk": {"issuer": MS_TEMPLATE}}]);
+    let publish = scenario.get("publish").or(microsoft.map(|_| &default_keys));
+    let discovery_url = microsoft.map_or_else(
+        || DISCOVERY.to_owned(),
+        |_| format!("{}/.well-known/openid-configuration", configured.unwrap_or(MS_COMMON)),
+    );
     let http = MockHttp::new()
-        .reply(Method::GET, DISCOVERY, 200, &document.to_string())
-        .reply(
-            Method::GET,
-            KEYS,
-            200,
-            &keys.published(scenario.get("publish")).to_string(),
-        );
-    let oidc = oidc(|_| {});
-    let redirect_url = scenario.get("redirect_url").and_then(Value::as_str).unwrap_or(CALLBACK);
-    let begin = block_on(oidc.begin(&http, "keycloak", redirect_url, BeginOptions::default()))?;
-    let values = Values {
-        nonce: begin.pending.nonce.clone().expect("a nonce"),
-        now: Utc::now().timestamp(),
+        .reply(Method::GET, &discovery_url, 200, &document.to_string())
+        .reply(Method::GET, KEYS, 200, &keys.published(publish).to_string());
+    let assume = microsoft.and_then(|spec| spec["assume_email_verified"].as_bool());
+    let settings = if microsoft.is_some_and(|spec| spec["settings_file"] == true) {
+        let mut provider = json!({"name": "keycloak", "client_id": CLIENT_ID, "client_secret": "fixture-secret"});
+        if uses_microsoft_kind {
+            provider["kind"] = json!("microsoft");
+        }
+        if let Some(issuer) = configured {
+            provider["issuer"] = json!(issuer);
+        }
+        serde_json::from_value(json!({"oidc": {"providers": [provider]}})).expect("settings file")
+    } else {
+        AuthSettings::from_vars(|name| match name {
+            "AUTH_OIDC_PROVIDERS" => Some("keycloak".into()),
+            "AUTH_OIDC_KEYCLOAK_KIND" if uses_microsoft_kind => Some("microsoft".into()),
+            "AUTH_OIDC_KEYCLOAK_CLIENT_ID" => Some(CLIENT_ID.into()),
+            "AUTH_OIDC_KEYCLOAK_CLIENT_SECRET" => Some("fixture-secret".into()),
+            "AUTH_OIDC_KEYCLOAK_ISSUER" => configured.map(str::to_owned),
+            "AUTH_OIDC_KEYCLOAK_ASSUME_EMAIL_VERIFIED" => assume.map(|assume| assume.to_string()),
+            _ => None,
+        })?
     };
+    let oidc = Oidc::new(&settings.oidc)?;
+    let redirect_url = scenario.get("redirect_url").and_then(Value::as_str).unwrap_or(CALLBACK);
+    let options = BeginOptions {
+        reauthenticate: microsoft
+            .filter(|spec| spec["reauthenticate"] == true)
+            .map(|_| SUBJECT.into()),
+        ..BeginOptions::default()
+    };
+    let begin = block_on(oidc.begin(&http, "keycloak", redirect_url, options))?;
+    values.nonce = begin.pending.nonce.clone().expect("a nonce");
     let token = scenario.get("token").cloned().unwrap_or_else(|| json!({}));
     if let Some(reply) = token.get("reply") {
         respond(&http, Method::POST, TOKEN, reply, &values);
@@ -84,23 +123,38 @@ fn run(scenario: &Value, keys: &Keys) -> Result<Login, Error> {
         values.userinfo(&http, userinfo, keys);
     }
     let query = format!("state={}&code=the-code", begin.pending.state);
-    block_on(oidc.finish(&http, "keycloak", begin.pending, &query))
+    let verifier = begin.pending.pkce_verifier.clone();
+    let result = block_on(oidc.finish(&http, "keycloak", begin.pending, &query));
+    if result.is_ok() && uses_microsoft_kind {
+        let challenge =
+            oauth2::PkceCodeChallenge::from_code_verifier_sha256(&oauth2::PkceCodeVerifier::new(verifier.clone()));
+        let authorize = url::Url::parse(&begin.authorization_url).expect("authorization URL");
+        let params: HashMap<_, _> = authorize.query_pairs().collect();
+        assert_eq!(params["code_challenge_method"], "S256");
+        assert_eq!(params["code_challenge"], challenge.as_str());
+        let request = http.last(TOKEN);
+        let form: HashMap<_, _> = url::form_urlencoded::parse(request.body.as_bytes()).collect();
+        assert_eq!(form["code_verifier"], verifier);
+    }
+    result
 }
 
 /// What a scenario's placeholders stand for in this sign-in.
-struct Values {
+struct Values<'a> {
     nonce: String,
     now: i64,
+    issuer: String,
+    tenant: Option<&'a str>,
 }
 
-impl Values {
+impl Values<'_> {
     fn substituted(&self, value: &Value) -> Value {
         match value {
             Value::String(text) => match text.strip_prefix("$now") {
                 Some("") => json!(self.now),
                 Some(offset) => json!(self.now + offset.parse::<i64>().expect("$now+N or $now-N")),
                 None => Value::String(
-                    text.replace("$issuer", ISSUER)
+                    text.replace("$issuer", &self.issuer)
                         .replace("$client", CLIENT_ID)
                         .replace("$subject", SUBJECT)
                         .replace("$nonce", &self.nonce),
@@ -141,6 +195,9 @@ impl Values {
             "email": "jane.doe@example.test",
             "email_verified": true,
         }));
+        if let Some(tenant) = self.tenant {
+            claims["tid"] = json!(tenant);
+        }
         self.edit(&mut claims, spec.get("claims"), spec.get("remove"));
         let signer = spec.get("sign_with").and_then(Value::as_str).unwrap_or("main");
         keys.token(signer, spec.get("header"), spec.get("remove_header"), &claims)
@@ -158,7 +215,7 @@ impl Values {
         }));
         let signed = spec.get("signed");
         if signed.is_some() {
-            claims["iss"] = json!(ISSUER);
+            claims["iss"] = json!(self.issuer);
             claims["aud"] = json!(CLIENT_ID);
         }
         self.edit(&mut claims, spec.get("claims"), spec.get("remove"));
@@ -173,7 +230,7 @@ impl Values {
     }
 }
 
-fn respond(http: &MockHttp, method: Method, url: &str, reply: &Value, values: &Values) {
+fn respond(http: &MockHttp, method: Method, url: &str, reply: &Value, values: &Values<'_>) {
     let status = reply["status"].as_u64().and_then(|status| u16::try_from(status).ok());
     let body = values.substituted(&reply["body"]);
     http.push(
@@ -353,13 +410,15 @@ fn base64(bytes: &[u8]) -> String {
     BASE64_URL_SAFE_NO_PAD.encode(bytes)
 }
 
-/// Whether the outcome is the expected one: for a success, the email when one is expected.
+/// For a success, compares the identity fields specified by the scenario.
 fn matches(expected: &Value, actual: &Value) -> bool {
     if expected.get("ok") == Some(&json!(true)) {
         actual.get("ok") == Some(&json!(true))
             && expected
-                .get("email")
-                .is_none_or(|email| actual.get("email") == Some(email))
+                .as_object()
+                .unwrap()
+                .iter()
+                .all(|(field, value)| actual.get(field) == Some(value))
     } else {
         expected == actual
     }
@@ -376,7 +435,10 @@ fn outcome(result: &Result<Login, Error>) -> Value {
         Step::GitHubEmails => "github_emails",
     };
     match result {
-        Ok(login) => json!({"ok": true, "email": login.identity.email}),
+        Ok(login) => json!({
+            "ok": true, "email": login.identity.email, "email_verified": login.identity.email_verified,
+            "issuer": login.identity.issuer, "subject": login.identity.subject,
+        }),
         Err(Error::Unreachable { step: at, .. }) => json!({"error": "unreachable", "step": step(at)}),
         Err(Error::Status { step: at, status }) => json!({"error": "status", "step": step(at), "status": status}),
         Err(Error::Unreadable { step: at }) => json!({"error": "unreadable", "step": step(at)}),
@@ -384,6 +446,7 @@ fn outcome(result: &Result<Login, Error>) -> Value {
         Err(Error::TokenRefused { error: Some(code) }) => json!({"error": "token_refused", "oauth_error": code}),
         Err(Error::Denied { error: code }) => json!({"error": "denied", "oauth_error": code}),
         Err(Error::InvalidIdToken { reason }) => json!({"error": "invalid_id_token", "reason": reason}),
+        Err(Error::Settings { setting, .. }) => json!({"error": "settings", "setting": setting}),
         Err(other) => {
             let name = format!("{other:?}");
             json!({"error": snake_case(name.split([' ', '{', '(']).next().unwrap_or_default())})

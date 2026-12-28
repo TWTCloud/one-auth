@@ -75,7 +75,7 @@ impl CloudflareAccess {
             http,
             token,
             &self.audience,
-            &self.team_domain,
+            keys::ExpectedIssuer::Exact(&self.team_domain),
             no_nonce,
             invalid,
         )

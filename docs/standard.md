@@ -68,14 +68,14 @@ AUTH_LOCAL_ENABLED=true
 | File | Environment variable | Meaning |
 |---|---|---|
 | `auth.oidc.providers[].name` | `AUTH_OIDC_PROVIDERS` (names, comma-separated) | Provider name. The order is the order of the sign-in buttons. |
-| `auth.oidc.providers[].issuer` | `AUTH_OIDC_<NAME>_ISSUER` | Issuer URL, HTTPS |
+| `auth.oidc.providers[].issuer` | `AUTH_OIDC_<NAME>_ISSUER` | Issuer URL, HTTPS. Defaults to `https://github.com` for GitHub and `https://login.microsoftonline.com/common/v2.0` for Microsoft. |
 | `auth.oidc.providers[].client_id` | `AUTH_OIDC_<NAME>_CLIENT_ID` | Client ID |
 | `auth.oidc.providers[].client_secret_file` | `AUTH_OIDC_<NAME>_CLIENT_SECRET_FILE` | File holding the client secret |
 | `auth.oidc.providers[].client_secret` | `AUTH_OIDC_<NAME>_CLIENT_SECRET` | The client secret itself, for platforms without files (Cloudflare Workers) |
-| `auth.oidc.providers[].kind` | `AUTH_OIDC_<NAME>_KIND` | `oidc` (default) or `github` |
+| `auth.oidc.providers[].kind` | `AUTH_OIDC_<NAME>_KIND` | `oidc` (default), `github` or `microsoft` |
 | `auth.oidc.providers[].label` | `AUTH_OIDC_<NAME>_LABEL` | Text of the sign-in button; defaults to the name |
 | `auth.oidc.providers[].scopes` | `AUTH_OIDC_<NAME>_SCOPES` (comma-separated) | Defaults to `openid,email`, or `user:email` for GitHub |
-| `auth.oidc.providers[].assume_email_verified` | `AUTH_OIDC_<NAME>_ASSUME_EMAIL_VERIFIED` | Defaults to `false` |
+| `auth.oidc.providers[].assume_email_verified` | `AUTH_OIDC_<NAME>_ASSUME_EMAIL_VERIFIED` | Defaults to `false`. Leave unset for `microsoft`. |
 | `auth.oidc.providers[].groups_claim` | `AUTH_OIDC_<NAME>_GROUPS_CLAIM` | Top-level claim holding the groups, often `groups`. No default: groups are read only when this is set. Not for GitHub |
 | `auth.proxy.trusted_networks` | `AUTH_PROXY_TRUSTED_NETWORKS` (comma-separated) | Networks of the proxies allowed to assert an identity |
 | `auth.proxy.user_header` | `AUTH_PROXY_USER_HEADER` | Header carrying the user name; required with `trusted_networks`, no default |
@@ -113,7 +113,7 @@ Rules:
 
 - An account is linked to the pair (issuer, subject), never to an email alone. Changing provider, or the issuer URL, changes the pair: people then link their account again. The trusted header is the exception: its issuer is always `proxy`, so after a change of proxy, or of the directory behind it, the same user names attach to the same accounts. Check that they still designate the same people, or unlink the identities first.
 - The email is trimmed and lowercased. It may be absent.
-- The email is verified only when the provider says so (`email_verified: true`, also accepted as the string `"true"`), or when the provider says nothing and `assume_email_verified` is `true`. An explicit `false` stays false.
+- With `kind: microsoft`, the email is always unverified. For other OIDC providers, it is verified only when the provider says so (`email_verified: true`, also accepted as the string `"true"`), or when the provider says nothing and `assume_email_verified` is `true`. An explicit `false` stays false.
 - A verified email is good enough to accept an invitation sent to that address. It is never enough to link an existing account automatically: with a provider that does not check addresses, anyone could take an account.
 
 ## OIDC mode
@@ -121,7 +121,7 @@ Rules:
 ### Sign-in
 
 1. The application asks to sign in with a provider name and its callback URL. It may ask for reauthentication, and give a value to carry through the round trip, such as an invitation token or a page to return to. The callback URL has no query and no fragment: the sign-in is refused before any redirection otherwise.
-2. Discovery reads `{issuer}/.well-known/openid-configuration`. The document's `issuer` must equal the configured issuer. A difference of one trailing slash is tolerated, since Authentik's issuers end with `/`, and the document's value is then used. Only the fields the library uses are read: `issuer`, `authorization_endpoint`, `token_endpoint`, `jwks_uri`, and, when present, `userinfo_endpoint`, `token_endpoint_auth_methods_supported` and `authorization_response_iss_parameter_supported`; `null` counts as absent, and any other field is ignored, even malformed. Discovery is cached for 24 hours; while the provider fails, the last good document keeps serving.
+2. Discovery reads `{issuer}/.well-known/openid-configuration`. The document's `issuer` must equal the configured issuer. A difference of one trailing slash is tolerated, since Authentik's issuers end with `/`, and the document's value is then used. The [Microsoft kind](#microsoft) supplies its own exact discovery issuer. Only the fields the library uses are read: `issuer`, `authorization_endpoint`, `token_endpoint`, `jwks_uri`, and, when present, `userinfo_endpoint`, `token_endpoint_auth_methods_supported` and `authorization_response_iss_parameter_supported`; `null` counts as absent, and any other field is ignored, even malformed. Discovery is cached for 24 hours; while the provider fails, the last good document keeps serving.
 3. The issuer and every endpoint (authorization, token, userinfo, keys) must be HTTPS. Plain HTTP is accepted only for a loopback issuer (`localhost`, `127.0.0.0/8`, `[::1]`) whose endpoints are loopback too, for tests.
 4. The authorization request carries `response_type=code`, `client_id`, `redirect_uri`, `scope` (`openid` plus the configured scopes), `state`, `nonce`, and `code_challenge` with `code_challenge_method=S256`. Reauthentication adds `prompt=login` and `max_age=60`.
 5. The application keeps the pending login (see below) and redirects the browser.
@@ -172,6 +172,16 @@ Rules:
 ### Reauthentication
 
 Before a sensitive change, the application can send the person back to the provider with `prompt=login` and `max_age=60`, naming the subject of the person signed in. `prompt=login` forces the new authentication, and `max_age` makes `auth_time` mandatory; it is not 0, which some providers mishandle (Authelia up to 4.39.28 loops on it). The result is accepted only if the ID token's `sub` is that subject, since the provider's form lets anyone sign in, and if its `auth_time` is no earlier than 60 seconds before the request started. A missing `auth_time` is a refusal. Support depends on the provider. GitHub has no reauthentication: the request is refused before any redirection.
+
+### Microsoft
+
+`kind: microsoft` is the only mode that accepts a tenant-dependent token issuer. It accepts exactly `https://login.microsoftonline.com/common/v2.0` by default, `https://login.microsoftonline.com/organizations/v2.0` for work and school accounts, or `https://login.microsoftonline.com/consumers/v2.0` for personal accounts. Startup refuses other issuer URLs. For a single organization, use the generic `oidc` kind with its exact tenant issuer.
+
+- Discovery for `common` and `organizations` must publish `https://login.microsoftonline.com/{tenantid}/v2.0` exactly. For `consumers` it must publish `https://login.microsoftonline.com/9188040d-6c67-4c5b-b112-36a304b66dad/v2.0` exactly. A mismatch returns `issuer_mismatch`.
+- `tid` must be a GUID string in hyphenated form. The ID token's `iss` must exactly equal the discovered issuer after substituting `tid` for `{tenantid}`. With `consumers`, `tid` must exactly name the fixed personal tenant. With `organizations`, personal-tenant tokens are refused. Missing or invalid `tid` and issuer mismatches in the token return `invalid_id_token`.
+- A signing key qualifies only if its `issuer` equals the token issuer or is the Microsoft template that expands to that issuer. This applies to every candidate, including keys fetched again and keys used for signed userinfo. A token with no eligible key returns `invalid_id_token` with the unknown-key reason. All other ID token and code exchange checks apply.
+- The identity keeps the token's actual `iss` and `sub`, so an identical subject in a different tenant identifies a different account. The email may come from the token or userinfo and is always unverified because a tenant administrator can set the address. If the ID token already supplies an email, its verification flag alone never triggers a userinfo request. Startup rejects the `assume_email_verified` setting.
+- `common` and `organizations` refuse subject-only reauthentication with `reauthentication_unsupported`. The subject identifies an account only within its tenant. `consumers` has a fixed issuer and uses the ordinary reauthentication rules.
 
 ### GitHub
 

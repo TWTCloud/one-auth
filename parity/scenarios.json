@@ -53,7 +53,8 @@
     "userinfo": "present: the ID token lacks what userinfo gives. claims (changes), remove, signed {sign_with, header} for application/jwt, or reply {status, content_type, body}",
     "redirect_url": "the callback given when the sign-in starts",
     "discovery": "changes to the discovery document; discovery_remove: fields removed",
-    "expect": "{ok: true, email?} or {error, reason?, step?, status?, oauth_error?}, error being the standard's snake_case code"
+    "microsoft": "Microsoft fixture: optional issuer, tenant, assume_email_verified, settings_file and reauthenticate. kind: false uses ordinary OIDC. Defaults: common discovery, a tenant token and a template signing key. Successful Microsoft logins also assert S256 PKCE.",
+    "expect": "{ok: true, email?, email_verified?, issuer?, subject?} or {error, reason?, step?, status?, oauth_error?, setting?}, error being the standard's snake_case code"
   },
   "scenarios": [
     {
@@ -1213,6 +1214,664 @@
       ],
       "expect": {
         "ok": true
+      }
+    },
+    {
+      "name": "microsoft_common_default",
+      "about": "Omitting ISSUER uses common. A template key verifies a tenant token whose email stays unverified.",
+      "microsoft": {},
+      "expect": {
+        "ok": true,
+        "issuer": "https://login.microsoftonline.com/11111111-2222-3333-4444-555555555555/v2.0",
+        "subject": "248289761001",
+        "email": "jane.doe@example.test",
+        "email_verified": false
+      }
+    },
+    {
+      "name": "microsoft_common_another_organization",
+      "about": "A different tenant keeps its own issuer even with the same subject and template key.",
+      "microsoft": {
+        "tenant": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+      },
+      "expect": {
+        "ok": true,
+        "issuer": "https://login.microsoftonline.com/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee/v2.0",
+        "subject": "248289761001",
+        "email": "jane.doe@example.test",
+        "email_verified": false
+      }
+    },
+    {
+      "name": "microsoft_common_personal",
+      "about": "Common accepts a personal account signed by a personal-tenant key.",
+      "microsoft": {
+        "issuer": "https://login.microsoftonline.com/common/v2.0",
+        "tenant": "9188040d-6c67-4c5b-b112-36a304b66dad"
+      },
+      "publish": [
+        {
+          "key": "main",
+          "jwk": {
+            "issuer": "https://login.microsoftonline.com/9188040d-6c67-4c5b-b112-36a304b66dad/v2.0"
+          }
+        }
+      ],
+      "expect": {
+        "ok": true,
+        "issuer": "https://login.microsoftonline.com/9188040d-6c67-4c5b-b112-36a304b66dad/v2.0",
+        "subject": "248289761001",
+        "email": "jane.doe@example.test",
+        "email_verified": false
+      }
+    },
+    {
+      "name": "microsoft_organizations_from_file",
+      "about": "Organizations uses the same template. KIND in the settings file enables it.",
+      "microsoft": {
+        "issuer": "https://login.microsoftonline.com/organizations/v2.0",
+        "settings_file": true
+      },
+      "expect": {
+        "ok": true,
+        "issuer": "https://login.microsoftonline.com/11111111-2222-3333-4444-555555555555/v2.0",
+        "subject": "248289761001",
+        "email": "jane.doe@example.test",
+        "email_verified": false
+      }
+    },
+    {
+      "name": "microsoft_consumers",
+      "about": "Consumers publishes the fixed personal issuer. The scoped key and tid must match.",
+      "microsoft": {
+        "issuer": "https://login.microsoftonline.com/consumers/v2.0",
+        "tenant": "9188040d-6c67-4c5b-b112-36a304b66dad"
+      },
+      "discovery": {
+        "issuer": "https://login.microsoftonline.com/9188040d-6c67-4c5b-b112-36a304b66dad/v2.0"
+      },
+      "publish": [
+        {
+          "key": "main",
+          "jwk": {
+            "issuer": "https://login.microsoftonline.com/9188040d-6c67-4c5b-b112-36a304b66dad/v2.0"
+          }
+        }
+      ],
+      "expect": {
+        "ok": true,
+        "issuer": "https://login.microsoftonline.com/9188040d-6c67-4c5b-b112-36a304b66dad/v2.0",
+        "subject": "248289761001",
+        "email": "jane.doe@example.test",
+        "email_verified": false
+      }
+    },
+    {
+      "name": "microsoft_organizations_refuses_personal",
+      "about": "Organizations excludes personal accounts even when the template and signature match.",
+      "microsoft": {
+        "issuer": "https://login.microsoftonline.com/organizations/v2.0",
+        "tenant": "9188040D-6C67-4C5B-B112-36A304B66DAD"
+      },
+      "expect": {
+        "error": "invalid_id_token",
+        "reason": "issued by another issuer"
+      }
+    },
+    {
+      "name": "microsoft_consumers_refuses_other_tenant",
+      "about": "The personal issuer alone is insufficient when tid names an organization.",
+      "microsoft": {
+        "issuer": "https://login.microsoftonline.com/consumers/v2.0"
+      },
+      "discovery": {
+        "issuer": "https://login.microsoftonline.com/9188040d-6c67-4c5b-b112-36a304b66dad/v2.0"
+      },
+      "id_token": {
+        "claims": {
+          "iss": "https://login.microsoftonline.com/9188040d-6c67-4c5b-b112-36a304b66dad/v2.0"
+        }
+      },
+      "expect": {
+        "error": "invalid_id_token",
+        "reason": "issued by another issuer"
+      }
+    },
+    {
+      "name": "microsoft_consumers_requires_fixed_metadata",
+      "about": "Consumers must discover the exact personal-tenant issuer.",
+      "microsoft": {
+        "issuer": "https://login.microsoftonline.com/consumers/v2.0"
+      },
+      "expect": {
+        "error": "issuer_mismatch"
+      }
+    },
+    {
+      "name": "microsoft_refuses_foreign_configuration",
+      "about": "Startup accepts only the three canonical Microsoft v2.0 authorities.",
+      "microsoft": {
+        "issuer": "https://accounts.google.com"
+      },
+      "expect": {
+        "error": "settings",
+        "setting": "auth.oidc.providers[keycloak].issuer"
+      }
+    },
+    {
+      "name": "microsoft_refuses_fixed_tenant_configuration",
+      "about": "Startup accepts only the three canonical Microsoft v2.0 authorities.",
+      "microsoft": {
+        "issuer": "https://login.microsoftonline.com/11111111-2222-3333-4444-555555555555/v2.0"
+      },
+      "expect": {
+        "error": "settings",
+        "setting": "auth.oidc.providers[keycloak].issuer"
+      }
+    },
+    {
+      "name": "microsoft_refuses_http_configuration",
+      "about": "Startup accepts only the three canonical Microsoft v2.0 authorities.",
+      "microsoft": {
+        "issuer": "http://login.microsoftonline.com/common/v2.0"
+      },
+      "expect": {
+        "error": "settings",
+        "setting": "auth.oidc.providers[keycloak].issuer"
+      }
+    },
+    {
+      "name": "microsoft_refuses_trailing_slash_configuration",
+      "about": "Startup accepts only the three canonical Microsoft v2.0 authorities.",
+      "microsoft": {
+        "issuer": "https://login.microsoftonline.com/common/v2.0/"
+      },
+      "expect": {
+        "error": "settings",
+        "setting": "auth.oidc.providers[keycloak].issuer"
+      }
+    },
+    {
+      "name": "microsoft_refuses_query_configuration",
+      "about": "Startup accepts only the three canonical Microsoft v2.0 authorities.",
+      "microsoft": {
+        "issuer": "https://login.microsoftonline.com/common/v2.0?custom=1"
+      },
+      "expect": {
+        "error": "settings",
+        "setting": "auth.oidc.providers[keycloak].issuer"
+      }
+    },
+    {
+      "name": "microsoft_refuses_assumed_email_verification",
+      "about": "Setting assumed verification is rejected at startup.",
+      "microsoft": {
+        "assume_email_verified": true
+      },
+      "expect": {
+        "error": "settings",
+        "setting": "AUTH_OIDC_KEYCLOAK_ASSUME_EMAIL_VERIFIED"
+      }
+    },
+    {
+      "name": "microsoft_requires_email_setting_to_be_unset",
+      "about": "An explicit false is still a configured email verification override.",
+      "microsoft": {
+        "assume_email_verified": false
+      },
+      "expect": {
+        "error": "settings",
+        "setting": "AUTH_OIDC_KEYCLOAK_ASSUME_EMAIL_VERIFIED"
+      }
+    },
+    {
+      "name": "microsoft_common_requires_published_template",
+      "about": "Common must discover the exact Microsoft issuer template.",
+      "microsoft": {},
+      "discovery": {
+        "issuer": "https://login.microsoftonline.com/{tenantid}/v2.0/"
+      },
+      "expect": {
+        "error": "issuer_mismatch"
+      }
+    },
+    {
+      "name": "microsoft_refuses_foreign_discovery_template",
+      "about": "A template on another host does not become an allowed issuer.",
+      "microsoft": {},
+      "discovery": {
+        "issuer": "https://sso.example.test/{tenantid}/v2.0"
+      },
+      "expect": {
+        "error": "issuer_mismatch"
+      }
+    },
+    {
+      "name": "ordinary_oidc_refuses_microsoft_discovery_template",
+      "about": "The Microsoft authority URL alone does not opt ordinary OIDC into tenant-independent discovery.",
+      "microsoft": {
+        "kind": false,
+        "issuer": "https://login.microsoftonline.com/common/v2.0"
+      },
+      "expect": {
+        "error": "issuer_mismatch"
+      }
+    },
+    {
+      "name": "ordinary_oidc_refuses_microsoft_variable_token_issuer",
+      "about": "Ordinary OIDC keeps exact token issuer checking, even on a Microsoft URL.",
+      "microsoft": {
+        "kind": false,
+        "issuer": "https://login.microsoftonline.com/common/v2.0"
+      },
+      "discovery": {
+        "issuer": "https://login.microsoftonline.com/common/v2.0"
+      },
+      "expect": {
+        "error": "invalid_id_token",
+        "reason": "issued by another issuer"
+      }
+    },
+    {
+      "name": "ordinary_oidc_accepts_fixed_microsoft_tenant",
+      "about": "Single-tenant sign-in without KIND does not require Microsoft key metadata or tid.",
+      "microsoft": {
+        "kind": false,
+        "issuer": "https://login.microsoftonline.com/11111111-2222-3333-4444-555555555555/v2.0"
+      },
+      "discovery": {
+        "issuer": "https://login.microsoftonline.com/11111111-2222-3333-4444-555555555555/v2.0"
+      },
+      "id_token": {
+        "remove": [
+          "tid"
+        ]
+      },
+      "publish": [
+        "main"
+      ],
+      "expect": {
+        "ok": true,
+        "issuer": "https://login.microsoftonline.com/11111111-2222-3333-4444-555555555555/v2.0",
+        "subject": "248289761001",
+        "email": "jane.doe@example.test",
+        "email_verified": true
+      }
+    },
+    {
+      "name": "microsoft_refuses_missing_tid",
+      "about": "A signed token must name its tenant.",
+      "microsoft": {},
+      "id_token": {
+        "remove": [
+          "tid"
+        ]
+      },
+      "expect": {
+        "error": "invalid_id_token",
+        "reason": "missing or malformed tenant ID"
+      }
+    },
+    {
+      "name": "microsoft_refuses_non_guid_tid",
+      "about": "Substituting arbitrary text into the template cannot make it a tenant ID.",
+      "microsoft": {
+        "tenant": "tenant-name"
+      },
+      "expect": {
+        "error": "invalid_id_token",
+        "reason": "missing or malformed tenant ID"
+      }
+    },
+    {
+      "name": "microsoft_refuses_non_string_tid",
+      "about": "A tenant ID must be a string.",
+      "microsoft": {},
+      "id_token": {
+        "claims": {
+          "tid": 42
+        }
+      },
+      "expect": {
+        "error": "invalid_id_token",
+        "reason": "missing or malformed tenant ID"
+      }
+    },
+    {
+      "name": "microsoft_refuses_tid_from_another_tenant",
+      "about": "The issuer and tid must name the same tenant.",
+      "microsoft": {},
+      "id_token": {
+        "claims": {
+          "tid": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+        }
+      },
+      "expect": {
+        "error": "invalid_id_token",
+        "reason": "issued by another issuer"
+      }
+    },
+    {
+      "name": "microsoft_refuses_unexpanded_token_issuer",
+      "about": "The ID token must name a real tenant issuer.",
+      "microsoft": {},
+      "id_token": {
+        "claims": {
+          "iss": "https://login.microsoftonline.com/{tenantid}/v2.0"
+        }
+      },
+      "expect": {
+        "error": "invalid_id_token",
+        "reason": "issued by another issuer"
+      }
+    },
+    {
+      "name": "microsoft_refuses_issuer_with_trailing_slash",
+      "about": "The issuer comparison is exact.",
+      "microsoft": {},
+      "id_token": {
+        "claims": {
+          "iss": "https://login.microsoftonline.com/11111111-2222-3333-4444-555555555555/v2.0/"
+        }
+      },
+      "expect": {
+        "error": "invalid_id_token",
+        "reason": "issued by another issuer"
+      }
+    },
+    {
+      "name": "microsoft_refuses_issuer_with_different_tid_case",
+      "about": "The spelling of the tenant ID must match the issuer exactly.",
+      "microsoft": {
+        "tenant": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+      },
+      "id_token": {
+        "claims": {
+          "iss": "https://login.microsoftonline.com/AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE/v2.0"
+        }
+      },
+      "expect": {
+        "error": "invalid_id_token",
+        "reason": "issued by another issuer"
+      }
+    },
+    {
+      "name": "microsoft_refuses_key_for_another_issuer",
+      "about": "A key scoped to another tenant cannot verify the signature.",
+      "microsoft": {},
+      "publish": [
+        {
+          "key": "main",
+          "jwk": {
+            "issuer": "https://login.microsoftonline.com/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee/v2.0"
+          }
+        }
+      ],
+      "expect": {
+        "error": "invalid_id_token",
+        "reason": "signed with an unknown key"
+      }
+    },
+    {
+      "name": "microsoft_refuses_key_without_issuer",
+      "about": "A Microsoft key must carry a string issuer.",
+      "microsoft": {},
+      "publish": [
+        "main"
+      ],
+      "expect": {
+        "error": "invalid_id_token",
+        "reason": "signed with an unknown key"
+      }
+    },
+    {
+      "name": "microsoft_refuses_key_with_malformed_issuer",
+      "about": "A non-string key issuer is unusable.",
+      "microsoft": {},
+      "publish": [
+        {
+          "key": "main",
+          "jwk": {
+            "issuer": true
+          }
+        }
+      ],
+      "expect": {
+        "error": "invalid_id_token",
+        "reason": "signed with an unknown key"
+      }
+    },
+    {
+      "name": "microsoft_scopes_keys_before_resolving_kid",
+      "about": "Another tenant's key with the same kid is excluded before ambiguity is checked.",
+      "microsoft": {},
+      "publish": [
+        {
+          "key": "main",
+          "jwk": {
+            "issuer": "https://login.microsoftonline.com/{tenantid}/v2.0"
+          }
+        },
+        {
+          "key": "other",
+          "jwk": {
+            "issuer": "https://login.microsoftonline.com/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee/v2.0",
+            "kid": "main"
+          }
+        }
+      ],
+      "expect": {
+        "ok": true,
+        "issuer": "https://login.microsoftonline.com/11111111-2222-3333-4444-555555555555/v2.0",
+        "subject": "248289761001",
+        "email": "jane.doe@example.test",
+        "email_verified": false
+      }
+    },
+    {
+      "name": "microsoft_cannot_use_unscoped_key_with_same_kid",
+      "about": "Another tenant's key cannot verify a token even when it shares a kid with an eligible key.",
+      "microsoft": {},
+      "publish": [
+        {
+          "key": "main",
+          "jwk": {
+            "issuer": "https://login.microsoftonline.com/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee/v2.0"
+          }
+        },
+        {
+          "key": "other",
+          "jwk": {
+            "issuer": "https://login.microsoftonline.com/{tenantid}/v2.0",
+            "kid": "main"
+          }
+        }
+      ],
+      "expect": {
+        "error": "invalid_id_token",
+        "reason": "bad signature"
+      }
+    },
+    {
+      "name": "microsoft_email_without_verified_claim",
+      "about": "The ID-token email is sufficient when only its verification flag is missing.",
+      "microsoft": {},
+      "id_token": {
+        "remove": [
+          "email_verified"
+        ]
+      },
+      "expect": {
+        "ok": true,
+        "issuer": "https://login.microsoftonline.com/11111111-2222-3333-4444-555555555555/v2.0",
+        "subject": "248289761001",
+        "email": "jane.doe@example.test",
+        "email_verified": false
+      }
+    },
+    {
+      "name": "microsoft_userinfo_cannot_verify_email",
+      "about": "Userinfo may supply the address but cannot mark it verified.",
+      "microsoft": {},
+      "id_token": {
+        "remove": [
+          "email",
+          "email_verified"
+        ]
+      },
+      "userinfo": {
+        "claims": {
+          "email": "userinfo@example.test",
+          "email_verified": true
+        }
+      },
+      "expect": {
+        "ok": true,
+        "issuer": "https://login.microsoftonline.com/11111111-2222-3333-4444-555555555555/v2.0",
+        "subject": "248289761001",
+        "email": "userinfo@example.test",
+        "email_verified": false
+      }
+    },
+    {
+      "name": "microsoft_signed_userinfo_uses_real_issuer",
+      "about": "Signed userinfo uses the verified tenant issuer and scoped keys.",
+      "microsoft": {},
+      "id_token": {
+        "remove": [
+          "email"
+        ]
+      },
+      "userinfo": {
+        "signed": {}
+      },
+      "expect": {
+        "ok": true,
+        "issuer": "https://login.microsoftonline.com/11111111-2222-3333-4444-555555555555/v2.0",
+        "subject": "248289761001",
+        "email": "jane.doe@example.test",
+        "email_verified": false
+      }
+    },
+    {
+      "name": "microsoft_signed_userinfo_refuses_another_tenants_key",
+      "about": "Signed userinfo cannot use a key scoped to another tenant.",
+      "microsoft": {},
+      "publish": [
+        {
+          "key": "main",
+          "jwk": {
+            "issuer": "https://login.microsoftonline.com/{tenantid}/v2.0"
+          }
+        },
+        {
+          "key": "other",
+          "jwk": {
+            "issuer": "https://login.microsoftonline.com/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee/v2.0"
+          }
+        }
+      ],
+      "id_token": {
+        "remove": [
+          "email"
+        ]
+      },
+      "userinfo": {
+        "signed": {
+          "sign_with": "other"
+        }
+      },
+      "expect": {
+        "error": "unreadable",
+        "step": "userinfo"
+      }
+    },
+    {
+      "name": "microsoft_refuses_bad_signature",
+      "about": "Matching issuer and key metadata still require a valid signature.",
+      "microsoft": {},
+      "id_token": {
+        "sign_with": "garbage"
+      },
+      "expect": {
+        "error": "invalid_id_token",
+        "reason": "bad signature"
+      }
+    },
+    {
+      "name": "microsoft_refuses_wrong_audience",
+      "about": "The ID token is for another application.",
+      "microsoft": {},
+      "id_token": {
+        "claims": {
+          "aud": "other-client"
+        }
+      },
+      "expect": {
+        "error": "invalid_id_token",
+        "reason": "issued for another audience"
+      }
+    },
+    {
+      "name": "microsoft_refuses_wrong_nonce",
+      "about": "The ID token is for a different sign-in.",
+      "microsoft": {},
+      "id_token": {
+        "claims": {
+          "nonce": "wrong-nonce"
+        }
+      },
+      "expect": {
+        "error": "invalid_id_token",
+        "reason": "the nonce does not match"
+      }
+    },
+    {
+      "name": "microsoft_refuses_expired_token",
+      "about": "The ID token expired outside the tolerance.",
+      "microsoft": {},
+      "id_token": {
+        "claims": {
+          "exp": "$now-120"
+        }
+      },
+      "expect": {
+        "error": "invalid_id_token",
+        "reason": "expired"
+      }
+    },
+    {
+      "name": "microsoft_refuses_subject_only_reauthentication_across_tenants",
+      "about": "A subject alone cannot select one account across different issuers.",
+      "microsoft": {
+        "reauthenticate": true
+      },
+      "expect": {
+        "error": "reauthentication_unsupported"
+      }
+    },
+    {
+      "name": "microsoft_consumers_can_reauthenticate",
+      "about": "A fixed tenant and matching subject allow proof of recent authentication.",
+      "microsoft": {
+        "issuer": "https://login.microsoftonline.com/consumers/v2.0",
+        "tenant": "9188040d-6c67-4c5b-b112-36a304b66dad",
+        "reauthenticate": true
+      },
+      "discovery": {
+        "issuer": "https://login.microsoftonline.com/9188040d-6c67-4c5b-b112-36a304b66dad/v2.0"
+      },
+      "id_token": {
+        "claims": {
+          "auth_time": "$now"
+        }
+      },
+      "expect": {
+        "ok": true,
+        "issuer": "https://login.microsoftonline.com/9188040d-6c67-4c5b-b112-36a304b66dad/v2.0",
+        "subject": "248289761001",
+        "email": "jane.doe@example.test",
+        "email_verified": false
       }
     }
   ]

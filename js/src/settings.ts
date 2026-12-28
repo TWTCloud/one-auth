@@ -42,7 +42,7 @@ export interface OidcSettings {
 
 export interface ProviderSettings {
   name: string;
-  kind: 'oidc' | 'github';
+  kind: 'oidc' | 'github' | 'microsoft';
   issuer?: string;
   clientId: string;
   clientSecret?: Secret;
@@ -112,8 +112,13 @@ function fromVariables(env: Record<string, string | undefined>): AuthSettings {
   const providers = (list('AUTH_OIDC_PROVIDERS') ?? []).map((name): ProviderSettings => {
     const key = (suffix: string) => `AUTH_OIDC_${name.toUpperCase().replaceAll('-', '_')}_${suffix}`;
     const kind = get(key('KIND')) ?? 'oidc';
-    if (kind !== 'oidc' && kind !== 'github') {
-      fail(key('KIND'), 'must be oidc or github');
+    if (kind !== 'oidc' && kind !== 'github' && kind !== 'microsoft') {
+      fail(key('KIND'), 'must be oidc, github or microsoft');
+    }
+    const emailSetting = key('ASSUME_EMAIL_VERIFIED');
+    const assumeEmailVerified = boolean(emailSetting);
+    if (kind === 'microsoft' && assumeEmailVerified !== undefined) {
+      fail(emailSetting, 'does not apply to Microsoft');
     }
     const secret = get(key('CLIENT_SECRET'));
     return compact({
@@ -125,7 +130,7 @@ function fromVariables(env: Record<string, string | undefined>): AuthSettings {
       clientSecretFile: get(key('CLIENT_SECRET_FILE')),
       label: get(key('LABEL')),
       scopes: list(key('SCOPES')),
-      assumeEmailVerified: boolean(key('ASSUME_EMAIL_VERIFIED')) ?? false,
+      assumeEmailVerified: assumeEmailVerified ?? false,
       groupsClaim: get(key('GROUPS_CLAIM')),
     });
   });
@@ -186,8 +191,12 @@ function fromBlock(auth: unknown): AuthSettings {
       'groups_claim',
     ]);
     const kind = optionalString(provider.kind, `${path}.kind`) ?? 'oidc';
-    if (kind !== 'oidc' && kind !== 'github') {
-      fail(`${path}.kind`, 'must be oidc or github');
+    if (kind !== 'oidc' && kind !== 'github' && kind !== 'microsoft') {
+      fail(`${path}.kind`, 'must be oidc, github or microsoft');
+    }
+    const emailSetting = `${path}.assume_email_verified`;
+    if (kind === 'microsoft' && Object.hasOwn(provider, 'assume_email_verified')) {
+      fail(emailSetting, 'does not apply to Microsoft');
     }
     const secret = optionalString(provider.client_secret, `${path}.client_secret`);
     return compact({
@@ -199,7 +208,7 @@ function fromBlock(auth: unknown): AuthSettings {
       clientSecretFile: optionalString(provider.client_secret_file, `${path}.client_secret_file`),
       label: optionalString(provider.label, `${path}.label`),
       scopes: provider.scopes === undefined ? undefined : stringList(provider.scopes, `${path}.scopes`),
-      assumeEmailVerified: optionalBoolean(provider.assume_email_verified, `${path}.assume_email_verified`) ?? false,
+      assumeEmailVerified: optionalBoolean(provider.assume_email_verified, emailSetting) ?? false,
       groupsClaim: optionalString(provider.groups_claim, `${path}.groups_claim`),
     });
   });

@@ -2,6 +2,7 @@ import { OneAuthError } from '../error.ts';
 import { getJson, isAcceptable, isLoopback, type Fetch } from '../fetch.ts';
 import { KeyCache } from '../keys.ts';
 import { Attempts } from '../retry.ts';
+import { DEFAULT_MICROSOFT_ISSUER, discoveryIssuer, microsoftAuthority, type Authority } from './microsoft.ts';
 
 const MAX_AGE_MS = 24 * 60 * 60 * 1000;
 
@@ -9,6 +10,7 @@ const MAX_AGE_MS = 24 * 60 * 60 * 1000;
 export interface Discovered {
   /** The document's `issuer`, which may differ from the configured one by a trailing slash. */
   issuer: string;
+  microsoft: Authority | undefined;
   authorizationEndpoint: string;
   tokenEndpoint: string;
   userinfoEndpoint?: string;
@@ -26,13 +28,14 @@ export interface Discovered {
  */
 export class Discovery {
   readonly issuer: string;
+  readonly microsoft: Authority | undefined;
   readonly #loopback: boolean;
   readonly #fetch: Fetch;
   readonly #attempts = new Attempts();
   #discovered: Discovered | undefined;
   #inFlight: Promise<Discovered> | undefined;
 
-  constructor(issuer: string, setting: string, fetch: Fetch) {
+  constructor(issuer: string, setting: string, fetch: Fetch, microsoft?: Authority) {
     const trimmed = issuer.trim();
     const url = URL.parse(trimmed);
     if (
@@ -48,8 +51,14 @@ export class Discovery {
       throw new OneAuthError('settings', { setting, problem: 'must be an HTTPS URL' });
     }
     this.issuer = trimmed;
+    this.microsoft = microsoft;
     this.#loopback = isLoopback(url);
     this.#fetch = fetch;
+  }
+
+  static microsoft(issuer: string | undefined, setting: string, fetch: Fetch): Discovery {
+    const url = issuer?.trim() ?? DEFAULT_MICROSOFT_ISSUER;
+    return new Discovery(url, setting, fetch, microsoftAuthority(url, setting));
   }
 
   async get(): Promise<Discovered> {
@@ -106,7 +115,10 @@ export class Discovery {
     if (typeof issuer !== 'string') {
       throw unreadable();
     }
-    if (!sameIssuer(issuer, this.issuer)) {
+    const matches = this.microsoft === undefined
+      ? sameIssuer(issuer, this.issuer)
+      : issuer === discoveryIssuer(this.microsoft);
+    if (!matches) {
       throw new OneAuthError('issuer_mismatch');
     }
     const endpoint = (value: unknown): string => {
@@ -128,6 +140,7 @@ export class Discovery {
     }
     const discovered: Discovered = {
       issuer,
+      microsoft: this.microsoft,
       authorizationEndpoint,
       tokenEndpoint,
       requiresIssuer: metadata.authorization_response_iss_parameter_supported === true,

@@ -2,9 +2,9 @@
 
 ## Français
 
-Une fois la bêta publiée, ouvrez une branche de test dans `status-page`, `pxe-tools` ou `Display-Control` et suivez les étapes correspondant au gestionnaire de paquets de l’application.
+Une fois la bêta publiée, ouvrez une branche de test dans votre application et suivez les étapes correspondant à son gestionnaire de paquets.
 
-- **Cargo.** Dans les dépendances du `Cargo.toml` de l’application, utilisez `one-auth = "=0.3.0-beta.1"` pour installer la bêta depuis crates.io. Si la dépendance est déclarée sous forme de table, gardez les options de fonctionnalités. Lancez `cargo check` pour actualiser `Cargo.lock`.
+- **Cargo.** Dans les dépendances du `Cargo.toml` de l’application, utilisez `one-auth = "=0.3.0-beta.2"` pour installer la bêta depuis crates.io. Si la dépendance est déclarée sous forme de table, gardez les options de fonctionnalités. Lancez `cargo check` pour actualiser `Cargo.lock`.
 - **npm.** Lancez `npm install @twtcloud/one-auth@next` dans l’application. `next` pointe vers la bêta proposée à l’essai et `package-lock.json` enregistre la version exacte installée. Les versions finales sont publiées sur `latest`.
 
 Commitez le manifeste et le fichier de verrouillage de l’application sur sa branche de test. Vérifiez la version résolue dans le fichier de verrouillage, lancez les tests de l’application et essayez la connexion dans son environnement de test.
@@ -13,9 +13,9 @@ Quand la version finale `0.3.0` est disponible, remplacez la contrainte Cargo pa
 
 ## English
 
-Once the beta is published, open a test branch in `status-page`, `pxe-tools`, or `Display-Control` and follow the steps for the application's package manager.
+Once the beta is published, open a test branch in your application and follow the steps for its package manager.
 
-- **Cargo.** In the application's `Cargo.toml` dependencies, use `one-auth = "=0.3.0-beta.1"` to install the beta from crates.io. If the dependency is declared as a table, keep its feature options. Run `cargo check` to update `Cargo.lock`.
+- **Cargo.** In the application's `Cargo.toml` dependencies, use `one-auth = "=0.3.0-beta.2"` to install the beta from crates.io. If the dependency is declared as a table, keep its feature options. Run `cargo check` to update `Cargo.lock`.
 - **npm.** Run `npm install @twtcloud/one-auth@next` in the application. `next` points to the beta available for testing, and `package-lock.json` records the exact installed version. Final releases are published to `latest`.
 
 Commit the application's manifest and lockfile on its test branch. Check the resolved version in the lockfile, run the application's tests, and try a sign-in in its test environment.
