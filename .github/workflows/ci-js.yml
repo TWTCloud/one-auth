@@ -5,10 +5,9 @@ name: ci-js
 # scenario must still hold for the package.
 
 on:
+  workflow_call:
   push:
     branches: [main]
-    paths: ['js/**', 'src/**', 'e2e/**', 'parity/**', 'docs/standard.md', '.github/workflows/ci-js.yml']
-  pull_request:
     paths: ['js/**', 'src/**', 'e2e/**', 'parity/**', 'docs/standard.md', '.github/workflows/ci-js.yml']
 
 permissions:
