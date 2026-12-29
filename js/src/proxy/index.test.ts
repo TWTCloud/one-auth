@@ -123,6 +123,16 @@ test('settings_are_checked', () => {
   assert.equal(problem(settings(['192.0.2.7/24'], 'Remote-User')), 'auth.proxy.trusted_networks');
   assert.equal(problem(settings(['::ffff:192.0.2.7'], 'Remote-User')), 'auth.proxy.trusted_networks');
   Proxy.create(settings(['192.0.2.0/24', '2001:db8::/32'], 'Remote-User'));
+  for (const prefix of [-1, 24.5, 33, Number.NaN]) {
+    const built = settings([], 'Remote-User');
+    built.trustedNetworks = [{ family: 4, address: '192.0.2.0', prefix }];
+    assert.throws(
+      () => Proxy.create(built),
+      (error) => error instanceof OneAuthError && error.code === 'settings' &&
+        error.setting === 'auth.proxy.trusted_networks' && error.problem === 'has an invalid network',
+      'prefix ' + prefix,
+    );
+  }
   assert.equal(problem(settings(['192.0.2.7'])), 'auth.proxy.user_header');
   assert.equal(problem(settings([], 'Remote-User')), 'auth.proxy.trusted_networks');
   assert.equal(problem(settings(['192.0.2.7'], 'Remote User')), 'auth.proxy.user_header');

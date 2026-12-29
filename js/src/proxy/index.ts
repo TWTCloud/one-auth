@@ -125,7 +125,10 @@ export function cloudflareKeysOf(proxy: Proxy): KeyCache {
 function checkedNetwork(network: Network): TrustedNetwork {
   const address = parseAddress(network.address);
   const bits = network.family === 4 ? 32 : 128;
-  if (address === undefined || address.family !== network.family || network.prefix > bits) {
+  if (
+    address === undefined || address.family !== network.family ||
+    !Number.isInteger(network.prefix) || network.prefix < 0 || network.prefix > bits
+  ) {
     throw new OneAuthError('settings', { setting: NETWORKS, problem: 'has an invalid network' });
   }
   if (network.prefix === 0) {
