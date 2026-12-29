@@ -23,7 +23,7 @@ pub(crate) use pollster::block_on;
 /// A new RSA 2048 key, with `kid` as its key ID.
 pub(crate) fn generate_key(kid: &str) -> CoreRsaPrivateSigningKey {
     use rsa::pkcs1::{EncodeRsaPrivateKey, LineEnding};
-    let key = rsa::RsaPrivateKey::new(&mut rand::thread_rng(), 2048).expect("RSA key");
+    let key = rsa::PrivateKey::new(&mut rand::rng(), 2048).expect("RSA key");
     let pem = key.to_pkcs1_pem(LineEnding::LF).expect("PEM");
     CoreRsaPrivateSigningKey::from_pem(&pem, Some(JsonWebKeyId::new(kid.into()))).expect("signing key")
 }

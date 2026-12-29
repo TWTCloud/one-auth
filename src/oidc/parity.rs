@@ -11,7 +11,6 @@ use http::Method;
 use openidconnect::PrivateSigningKey;
 use openidconnect::core::{CoreJwsSigningAlgorithm, CoreRsaPrivateSigningKey};
 use p256::ecdsa::signature::Signer;
-use rand::Rng;
 use serde_json::{Value, json};
 
 use super::tests::{CALLBACK, CLIENT_ID, DISCOVERY, ISSUER, KEYS, SUBJECT, TOKEN, USERINFO, discovery};
@@ -399,7 +398,7 @@ impl Key {
 fn random_key<const N: usize, K>(make: impl Fn(&[u8; N]) -> Option<K>) -> K {
     loop {
         let mut bytes = [0; N];
-        rand::thread_rng().fill(&mut bytes[..]);
+        rand::fill(&mut bytes);
         if let Some(key) = make(&bytes) {
             return key;
         }

@@ -6,7 +6,6 @@ use base64::prelude::BASE64_URL_SAFE_NO_PAD;
 use openidconnect::PrivateSigningKey;
 use openidconnect::core::{CoreJwsSigningAlgorithm, CoreRsaPrivateSigningKey};
 use p256::ecdsa::signature::Signer;
-use rand::Rng;
 use serde_json::{Value, json};
 use webauthn_rs_core::crypto::compute_sha256;
 
@@ -47,7 +46,7 @@ impl Authenticator {
             Some(id) => BASE64_URL_SAFE_NO_PAD.decode(id).unwrap(),
             None => {
                 let mut id = vec![0; change["id_length"].as_u64().unwrap_or(32) as usize];
-                rand::thread_rng().fill(&mut id[..]);
+                rand::fill(&mut id);
                 id
             }
         };
@@ -170,14 +169,14 @@ impl Key {
             "RS256" => Self::Rs256(Box::new(generate_key("webauthn"))),
             "ES384" => Self::Es384(loop {
                 let mut secret = [0; 48];
-                rand::thread_rng().fill(&mut secret[..]);
+                rand::fill(&mut secret);
                 if let Ok(key) = p384::ecdsa::SigningKey::from_slice(&secret) {
                     break key;
                 }
             }),
             _ => Self::Es256(loop {
                 let mut secret = [0; 32];
-                rand::thread_rng().fill(&mut secret[..]);
+                rand::fill(&mut secret);
                 if let Ok(key) = p256::ecdsa::SigningKey::from_slice(&secret) {
                     break key;
                 }
