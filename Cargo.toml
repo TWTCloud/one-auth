@@ -24,7 +24,7 @@ ipnet = "2.9"
 oauth2 = { version = "5", default-features = false }
 # Dates written as text are accepted in profile claims, as Auth0 sends `updated_at`; the token's
 # own times are still required to be numbers (`keys::checked_times`).
-openidconnect = { version = "4.1", default-features = false, features = [
+openidconnect = { version = "4.1.1", default-features = false, features = [
     "accept-rfc3339-timestamps",
     "accept-string-booleans",
 ] }
@@ -45,9 +45,5 @@ ed25519-dalek = "3"
 p256 = "0.14"
 p384 = "0.14"
 pollster = "0.4"
-rand = "0.8"
-rsa = "0.9"
-
-# RSA key generation in the tests is very slow without optimisation.
-[profile.dev.package.num-bigint-dig]
-opt-level = 3
+rand = "0.10"
+rsa = "0.10"
