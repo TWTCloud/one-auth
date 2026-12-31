@@ -44,6 +44,6 @@ webauthn = ["dep:webauthn-rs-core"]
 ed25519-dalek = "3"
 p256 = "0.14"
 p384 = "0.14"
-pollster = "0.4"
+pollster = "1.0"
 rand = "0.10"
 rsa = "0.10"
