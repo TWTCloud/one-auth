@@ -17,7 +17,7 @@ members = ["e2e"]
 default-members = ["."]
 
 [dependencies]
-base64 = "0.22"
+base64 = "0.23"
 chrono = { version = "0.4.38", default-features = false, features = ["clock", "std", "wasmbind"] }
 http = "1.1"
 ipnet = "2.9"
