@@ -15,7 +15,7 @@ pub enum Error {
         /// What is wrong with it.
         problem: &'static str,
     },
-    /// The HTTP client got no response.
+    /// The HTTP client could not complete the exchange.
     Unreachable {
         /// The request that failed.
         step: Step,
@@ -127,7 +127,7 @@ impl Error {
     pub(crate) fn transport(step: Step) -> Self {
         Self::Unreachable {
             step,
-            message: "the request could not be sent".into(),
+            message: "the HTTP exchange failed".into(),
         }
     }
 }

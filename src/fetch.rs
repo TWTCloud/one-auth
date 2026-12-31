@@ -90,7 +90,7 @@ mod tests {
         assert_eq!(error, Error::transport(Step::Keys));
         assert_eq!(
             error.to_string(),
-            "fetching the signing keys failed: the request could not be sent"
+            "fetching the signing keys failed: the HTTP exchange failed"
         );
     }
 }
