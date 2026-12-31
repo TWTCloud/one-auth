@@ -437,7 +437,7 @@ fn email_comes_from_userinfo_when_missing() {
         Method::GET,
         USERINFO,
         200,
-        "application/json",
+        "Application/JSON \t; charset=utf-8",
         &json!({"sub": SUBJECT, "email": "Jane@Example.test", "email_verified": "true"}).to_string(),
     );
     let login = flow.finish_signed(without_email).unwrap();

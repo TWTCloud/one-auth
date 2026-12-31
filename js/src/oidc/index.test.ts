@@ -522,7 +522,8 @@ test('wrong_nonce_is_refused', async () => {
 
 test('email_comes_from_userinfo_when_missing', async () => {
   const flow = await Flow.create();
-  flow.userinfoReply({ sub: SUBJECT, email: 'Jane@Example.test', email_verified: 'true' });
+  flow.http.push('GET', USERINFO, 200, 'Application/JSON \t; charset=utf-8',
+    JSON.stringify({ sub: SUBJECT, email: 'Jane@Example.test', email_verified: 'true' }));
   const login = await flow.finishSigned(without(flow.claims(), 'email', 'email_verified'));
   assert.equal(login.identity.email, 'jane@example.test');
   assert.ok(login.identity.emailVerified, 'a string "true" is read as true');
@@ -819,7 +820,7 @@ test('github_enterprise_uses_api_v3', async () => {
 test('signed_userinfo_is_verified', async () => {
   const flow = await Flow.withGroups();
   const userinfo = { iss: ISSUER, aud: CLIENT_ID, sub: SUBJECT, email: 'Jane@Example.test', email_verified: true, groups: GROUPS };
-  flow.http.push('GET', USERINFO, 200, 'application/jwt; charset=utf-8', await sign(userinfo, await signingKey()));
+  flow.http.push('GET', USERINFO, 200, 'Application/JWT ; charset=utf-8', await sign(userinfo, await signingKey()));
   const login = await flow.finishSigned(without(flow.claims(), 'email', 'email_verified'));
   assert.equal(login.identity.email, 'jane@example.test');
   assert.ok(login.identity.emailVerified);
