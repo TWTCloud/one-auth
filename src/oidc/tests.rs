@@ -430,6 +430,19 @@ fn wrong_nonce_is_refused() {
 }
 
 #[test]
+fn transport_errors_keep_the_failing_step() {
+    let flow = Flow::new();
+    assert_eq!(flow.finish().err(), Some(Error::transport(Step::Token)));
+
+    let flow = Flow::new();
+    let without_email = flow.claims().set_email(None).set_email_verified(None);
+    assert_eq!(
+        flow.finish_signed(without_email).err(),
+        Some(Error::transport(Step::UserInfo))
+    );
+}
+
+#[test]
 fn email_comes_from_userinfo_when_missing() {
     let flow = Flow::new();
     let without_email = flow.claims().set_email(None).set_email_verified(None);

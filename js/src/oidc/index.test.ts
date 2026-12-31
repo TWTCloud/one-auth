@@ -520,6 +520,16 @@ test('wrong_nonce_is_refused', async () => {
   );
 });
 
+test('transport_errors_keep_the_failing_step', async () => {
+  const missingToken = await Flow.create();
+  await assert.rejects(missingToken.finish(), (error) =>
+    error instanceof OneAuthError && error.code === 'unreachable' && error.step === 'token');
+
+  const missingUserinfo = await Flow.create();
+  await assert.rejects(missingUserinfo.finishSigned(without(missingUserinfo.claims(), 'email', 'email_verified')), (error) =>
+    error instanceof OneAuthError && error.code === 'unreachable' && error.step === 'userinfo');
+});
+
 test('email_comes_from_userinfo_when_missing', async () => {
   const flow = await Flow.create();
   flow.http.push('GET', USERINFO, 200, 'Application/JSON \t; charset=utf-8',

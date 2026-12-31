@@ -38,10 +38,7 @@ where
         request = request.header(name, value);
     }
     let request = request.body(Vec::new()).map_err(|_| Error::Unreadable { step })?;
-    let response = http.call(request).await.map_err(|error| Error::Unreachable {
-        step,
-        message: error.to_string(),
-    })?;
+    let response = http.call(request).await.map_err(|_| Error::transport(step))?;
     if !response.status().is_success() {
         return Err(Error::Status {
             step,
@@ -89,7 +86,11 @@ mod tests {
     #[test]
     fn transport_errors_are_reported() {
         let http = MockHttp::new();
-        let result = block_on(get(&http, Step::Keys, "https://sso.example.test/keys", &[]));
-        assert!(matches!(result, Err(Error::Unreachable { step: Step::Keys, .. })));
+        let error = block_on(get(&http, Step::Keys, "https://sso.example.test/keys", &[])).unwrap_err();
+        assert_eq!(error, Error::transport(Step::Keys));
+        assert_eq!(
+            error.to_string(),
+            "fetching the signing keys failed: the HTTP exchange failed"
+        );
     }
 }
