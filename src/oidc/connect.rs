@@ -310,10 +310,14 @@ where
     // The media type without its parameters, as openidconnect reads it; JSON when absent.
     let media_type = match response.headers().get(CONTENT_TYPE) {
         None => Some("application/json".to_owned()),
-        Some(value) => value
-            .to_str()
-            .ok()
-            .map(|value| value.split(';').next().unwrap_or_default().to_lowercase()),
+        Some(value) => value.to_str().ok().map(|value| {
+            value
+                .split(';')
+                .next()
+                .unwrap_or_default()
+                .trim_matches([' ', '\t'])
+                .to_ascii_lowercase()
+        }),
     };
     let body = match media_type.as_deref() {
         Some("application/json") => response.into_body(),

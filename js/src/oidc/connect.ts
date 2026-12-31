@@ -343,7 +343,8 @@ async function userinfoResponse(response: Response): Promise<Response> {
     throw new OneAuthError('status', { step: 'userinfo', status: response.status });
   }
   const unreadable = () => new OneAuthError('unreadable', { step: 'userinfo' });
-  const type = (response.headers.get('content-type') ?? 'application/json').split(';')[0]!.toLowerCase();
+  const mediaType = (response.headers.get('content-type') ?? 'application/json').split(';')[0]!;
+  const type = mediaType.replace(/^[ \t]+|[ \t]+$/g, '').toLowerCase();
   if (type === 'application/json') {
     const text = await readBody(response, 'userinfo');
     if (parsed(text) === undefined) throw unreadable();
