@@ -39,11 +39,11 @@ pub fn oidc() -> Oidc {
     Oidc::new(&settings.oidc).expect("valid OIDC settings")
 }
 
-/// The HTTP client the library uses. It must not follow redirections, and must give up after
-/// 10 seconds.
-pub fn http() -> reqwest::Client {
-    reqwest::Client::builder()
-        .redirect(Policy::none())
+/// The HTTP client supported by oauth2 5. It must not follow redirections, and must give up
+/// after 10 seconds.
+pub fn http() -> reqwest_oauth2::Client {
+    reqwest_oauth2::Client::builder()
+        .redirect(reqwest_oauth2::redirect::Policy::none())
         .timeout(Duration::from_secs(10))
         .build()
         .expect("HTTP client")
