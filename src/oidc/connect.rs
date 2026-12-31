@@ -262,10 +262,7 @@ where
         RequestTokenError::ServerResponse(response) => Error::TokenRefused {
             error: Some(error_code(response.error().as_ref())),
         },
-        RequestTokenError::Request(error) => Error::Unreachable {
-            step: Step::Token,
-            message: error.to_string(),
-        },
+        RequestTokenError::Request(_) => Error::transport(Step::Token),
         // GitHub reports errors with a success status: the body is then an error, not tokens.
         RequestTokenError::Parse(_, body) => match serde_json::from_slice::<ErrorBody>(&body) {
             Ok(body) => Error::TokenRefused {
@@ -301,10 +298,7 @@ where
         .header(AUTHORIZATION, authorization)
         .body(Vec::new())
         .map_err(|_| unreadable())?;
-    let response = http.call(request).await.map_err(|error| Error::Unreachable {
-        step: Step::UserInfo,
-        message: error.to_string(),
-    })?;
+    let response = http.call(request).await.map_err(|_| Error::transport(Step::UserInfo))?;
     let status = response.status();
     let refused = Error::Status {
         step: Step::UserInfo,

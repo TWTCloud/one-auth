@@ -2,9 +2,8 @@ use std::fmt;
 
 /// Why a setting was refused or an authentication failed.
 ///
-/// Messages never contain a secret, a token, an authorization code or an email address, so they
-/// can be logged as they are. The one text the library does not write is the HTTP client's own
-/// error in [`Error::Unreachable`].
+/// Messages created by the library can be logged as they are. Transport errors name the failed
+/// step without quoting the HTTP client's error.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Error {
@@ -20,7 +19,7 @@ pub enum Error {
     Unreachable {
         /// The request that failed.
         step: Step,
-        /// The HTTP client's error.
+        /// A diagnostic supplied by the library.
         message: String,
     },
     /// The server answered with a status other than success, redirections included.
@@ -122,6 +121,13 @@ impl Error {
         Self::Settings {
             setting: setting.into(),
             problem,
+        }
+    }
+
+    pub(crate) fn transport(step: Step) -> Self {
+        Self::Unreachable {
+            step,
+            message: "the request could not be sent".into(),
         }
     }
 }
