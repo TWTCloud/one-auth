@@ -11,6 +11,10 @@ updates:
     directory: /js
     schedule:
       interval: weekly
+    ignore:
+      # Type-check against the oldest Node major supported by js/package.json.
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
     groups:
       npm-minor-patch:
         update-types: [minor, patch]
